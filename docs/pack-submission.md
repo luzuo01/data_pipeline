@@ -1,5 +1,7 @@
 # 提交器材、技能和订单
 
+在本服务器打开 shell 后执行 `cd /home/vipuser/data_pipeline && source scripts/server-env.sh`。分别在两个这样的 shell 中启动 `python platform_api.py serve` 和 `python platform_api.py work`。
+
 服务和 worker 使用相同的 `GENIE_PROJECT_ROOT`，指向本次部署的 fork。服务器需要 GenieSimAssets、G2 校准文件、采集镜像、Docker socket、模型服务，以及可运行 USD、FFmpeg 和 LeRobot v3 读取器的环境。作业通过 `platform_api.py serve` 接收，由 `platform_api.py work` 执行。
 
 ### 登记一次
