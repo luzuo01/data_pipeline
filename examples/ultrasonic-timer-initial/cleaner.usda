@@ -1,0 +1,183 @@
+#usda 1.0
+(
+    defaultPrim = "Asset"
+    metersPerUnit = 1
+    upAxis = "Z"
+)
+
+def Xform "Asset"
+{
+    def Xform "entity" (
+        prepend apiSchemas = ["PhysicsRigidBodyAPI", "PhysicsMassAPI"]
+    )
+    {
+        bool physics:kinematicEnabled = 1
+        float physics:mass = 6
+
+        def Mesh "base" (
+            prepend apiSchemas = ["PhysicsCollisionAPI", "PhysicsMeshCollisionAPI"]
+        )
+        {
+            int[] faceVertexCounts = [4, 4, 4, 4, 4, 4]
+            int[] faceVertexIndices = [0, 3, 2, 1, 4, 5, 6, 7, 0, 1, 5, 4, 1, 2, 6, 5, 2, 3, 7, 6, 3, 0, 4, 7]
+            uniform token physics:approximation = "convexHull"
+            custom float physxCollision:contactOffset = 0.0006
+            point3f[] points = [(-0.125, -0.16, -0.054), (0.125, -0.16, -0.054), (0.125, 0.16, -0.054), (-0.125, 0.16, -0.054), (-0.125, -0.16, 0.054), (0.125, -0.16, 0.054), (0.125, 0.16, 0.054), (-0.125, 0.16, 0.054)]
+            color3f[] primvars:displayColor = [(0.67, 0.7, 0.75)]
+            uniform token subdivisionScheme = "none"
+            double3 xformOp:translate:chemlab = (0, 0, 0.054)
+            uniform token[] xformOpOrder = ["xformOp:translate:chemlab"]
+        }
+
+        def Mesh "front" (
+            prepend apiSchemas = ["PhysicsCollisionAPI", "PhysicsMeshCollisionAPI"]
+        )
+        {
+            int[] faceVertexCounts = [4, 4, 4, 4, 4, 4]
+            int[] faceVertexIndices = [0, 3, 2, 1, 4, 5, 6, 7, 0, 1, 5, 4, 1, 2, 6, 5, 2, 3, 7, 6, 3, 0, 4, 7]
+            uniform token physics:approximation = "convexHull"
+            custom float physxCollision:contactOffset = 0.0006
+            point3f[] points = [(-0.0055, -0.16, -0.096), (0.0055, -0.16, -0.096), (0.0055, 0.16, -0.096), (-0.0055, 0.16, -0.096), (-0.0055, -0.16, 0.096), (0.0055, -0.16, 0.096), (0.0055, 0.16, 0.096), (-0.0055, 0.16, 0.096)]
+            color3f[] primvars:displayColor = [(0.67, 0.7, 0.75)]
+            uniform token subdivisionScheme = "none"
+            double3 xformOp:translate:chemlab = (-0.1195, 0, 0.204)
+            uniform token[] xformOpOrder = ["xformOp:translate:chemlab"]
+        }
+
+        def Mesh "near" (
+            prepend apiSchemas = ["PhysicsCollisionAPI", "PhysicsMeshCollisionAPI"]
+        )
+        {
+            int[] faceVertexCounts = [4, 4, 4, 4, 4, 4]
+            int[] faceVertexIndices = [0, 3, 2, 1, 4, 5, 6, 7, 0, 1, 5, 4, 1, 2, 6, 5, 2, 3, 7, 6, 3, 0, 4, 7]
+            uniform token physics:approximation = "convexHull"
+            custom float physxCollision:contactOffset = 0.0006
+            point3f[] points = [(-0.114, -0.0055, -0.096), (0.114, -0.0055, -0.096), (0.114, 0.0055, -0.096), (-0.114, 0.0055, -0.096), (-0.114, -0.0055, 0.096), (0.114, -0.0055, 0.096), (0.114, 0.0055, 0.096), (-0.114, 0.0055, 0.096)]
+            color3f[] primvars:displayColor = [(0.67, 0.7, 0.75)]
+            uniform token subdivisionScheme = "none"
+            double3 xformOp:translate:chemlab = (0, -0.1545, 0.204)
+            uniform token[] xformOpOrder = ["xformOp:translate:chemlab"]
+        }
+
+        def Mesh "rear" (
+            prepend apiSchemas = ["PhysicsCollisionAPI", "PhysicsMeshCollisionAPI"]
+        )
+        {
+            int[] faceVertexCounts = [4, 4, 4, 4, 4, 4]
+            int[] faceVertexIndices = [0, 3, 2, 1, 4, 5, 6, 7, 0, 1, 5, 4, 1, 2, 6, 5, 2, 3, 7, 6, 3, 0, 4, 7]
+            uniform token physics:approximation = "convexHull"
+            custom float physxCollision:contactOffset = 0.0006
+            point3f[] points = [(-0.0055, -0.16, -0.096), (0.0055, -0.16, -0.096), (0.0055, 0.16, -0.096), (-0.0055, 0.16, -0.096), (-0.0055, -0.16, 0.096), (0.0055, -0.16, 0.096), (0.0055, 0.16, 0.096), (-0.0055, 0.16, 0.096)]
+            color3f[] primvars:displayColor = [(0.67, 0.7, 0.75)]
+            uniform token subdivisionScheme = "none"
+            double3 xformOp:translate:chemlab = (0.1195, 0, 0.204)
+            uniform token[] xformOpOrder = ["xformOp:translate:chemlab"]
+        }
+
+        def Mesh "far" (
+            prepend apiSchemas = ["PhysicsCollisionAPI", "PhysicsMeshCollisionAPI"]
+        )
+        {
+            int[] faceVertexCounts = [4, 4, 4, 4, 4, 4]
+            int[] faceVertexIndices = [0, 3, 2, 1, 4, 5, 6, 7, 0, 1, 5, 4, 1, 2, 6, 5, 2, 3, 7, 6, 3, 0, 4, 7]
+            uniform token physics:approximation = "convexHull"
+            custom float physxCollision:contactOffset = 0.0006
+            point3f[] points = [(-0.114, -0.0055, -0.096), (0.114, -0.0055, -0.096), (0.114, 0.0055, -0.096), (-0.114, 0.0055, -0.096), (-0.114, -0.0055, 0.096), (0.114, -0.0055, 0.096), (0.114, 0.0055, 0.096), (-0.114, 0.0055, 0.096)]
+            color3f[] primvars:displayColor = [(0.67, 0.7, 0.75)]
+            uniform token subdivisionScheme = "none"
+            double3 xformOp:translate:chemlab = (0, 0.1545, 0.204)
+            uniform token[] xformOpOrder = ["xformOp:translate:chemlab"]
+        }
+
+        def Mesh "basket_floor" (
+            prepend apiSchemas = ["PhysicsCollisionAPI", "PhysicsMeshCollisionAPI"]
+        )
+        {
+            int[] faceVertexCounts = [4, 4, 4, 4, 4, 4]
+            int[] faceVertexIndices = [0, 3, 2, 1, 4, 5, 6, 7, 0, 1, 5, 4, 1, 2, 6, 5, 2, 3, 7, 6, 3, 0, 4, 7]
+            uniform token physics:approximation = "convexHull"
+            custom float physxCollision:contactOffset = 0.0006
+            point3f[] points = [(-0.094, -0.131, -0.003), (0.094, -0.131, -0.003), (0.094, 0.131, -0.003), (-0.094, 0.131, -0.003), (-0.094, -0.131, 0.003), (0.094, -0.131, 0.003), (0.094, 0.131, 0.003), (-0.094, 0.131, 0.003)]
+            color3f[] primvars:displayColor = [(0.42, 0.45, 0.47)]
+            uniform token subdivisionScheme = "none"
+            double3 xformOp:translate:chemlab = (0, 0, 0.166)
+            uniform token[] xformOpOrder = ["xformOp:translate:chemlab"]
+        }
+    }
+
+    def Xform "carriage" (
+        prepend apiSchemas = ["PhysicsRigidBodyAPI", "PhysicsMassAPI"]
+    )
+    {
+        float physics:mass = 0.015
+        double3 xformOp:translate:chemlab = (-0.156, -0.078, 0.192)
+        uniform token[] xformOpOrder = ["xformOp:translate:chemlab"]
+    }
+
+    def Xform "rotor" (
+        prepend apiSchemas = ["PhysicsRigidBodyAPI", "PhysicsMassAPI"]
+    )
+    {
+        float physics:mass = 0.02
+        double3 xformOp:translate:chemlab = (-0.156, -0.078, 0.192)
+        uniform token[] xformOpOrder = ["xformOp:translate:chemlab"]
+
+        def Cylinder "cap" (
+            prepend apiSchemas = ["PhysicsCollisionAPI"]
+        )
+        {
+            uniform token axis = "X"
+            double height = 0.022
+            color3f[] primvars:displayColor = [(0.14, 0.17, 0.2)]
+            double radius = 0.027
+            double3 xformOp:translate:chemlab = (-0.016, 0, 0)
+            uniform token[] xformOpOrder = ["xformOp:translate:chemlab"]
+        }
+
+        def Mesh "tab" (
+            prepend apiSchemas = ["PhysicsCollisionAPI", "PhysicsMeshCollisionAPI"]
+        )
+        {
+            int[] faceVertexCounts = [4, 4, 4, 4, 4, 4]
+            int[] faceVertexIndices = [0, 3, 2, 1, 4, 5, 6, 7, 0, 1, 5, 4, 1, 2, 6, 5, 2, 3, 7, 6, 3, 0, 4, 7]
+            uniform token physics:approximation = "convexHull"
+            custom float physxCollision:contactOffset = 0.0006
+            point3f[] points = [(-0.007, -0.007, -0.0135), (0.007, -0.007, -0.0135), (0.007, 0.007, -0.0135), (-0.007, 0.007, -0.0135), (-0.007, -0.007, 0.0135), (0.007, -0.007, 0.0135), (0.007, 0.007, 0.0135), (-0.007, 0.007, 0.0135)]
+            color3f[] primvars:displayColor = [(0.14, 0.17, 0.2)]
+            uniform token subdivisionScheme = "none"
+            double3 xformOp:translate:chemlab = (-0.022, 0, 0.037)
+            uniform token[] xformOpOrder = ["xformOp:translate:chemlab"]
+        }
+    }
+
+    def PhysicsPrismaticJoint "KnobPress" (
+        prepend apiSchemas = ["PhysicsDriveAPI:linear"]
+    )
+    {
+        float drive:linear:physics:damping = 5
+        float drive:linear:physics:stiffness = 330
+        uniform token drive:linear:physics:type = "force"
+        uniform token physics:axis = "X"
+        rel physics:body0 = </Asset/entity>
+        rel physics:body1 = </Asset/carriage>
+        bool physics:collisionEnabled = 0
+        point3f physics:localPos0 = (-0.156, -0.078, 0.192)
+        float physics:lowerLimit = 0
+        float physics:upperLimit = 0.006
+    }
+
+    def PhysicsRevoluteJoint "KnobTurn" (
+        prepend apiSchemas = ["PhysicsDriveAPI:angular"]
+    )
+    {
+        float drive:angular:physics:damping = 0.04
+        uniform token drive:angular:physics:type = "force"
+        uniform token physics:axis = "X"
+        rel physics:body0 = </Asset/carriage>
+        rel physics:body1 = </Asset/rotor>
+        bool physics:collisionEnabled = 0
+        float physics:lowerLimit = -55
+        float physics:upperLimit = 2
+    }
+}
+
