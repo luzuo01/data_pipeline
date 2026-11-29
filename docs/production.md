@@ -39,7 +39,7 @@
 
 ## 接入新的控制或观测插件
 
-在可信部署的 `pipeline/interaction_skills/` 提供同名 JSON 与 Python 文件。以 `press_plunger.json` 和 `press_plunger.py` 为机械技能示例。描述文件声明部件类型、绑定字段、机器人能力、前置条件、成功条件和错误种类。可声明 `criteria` 为测量项到 `{unit, min, max}` 的映射，以及 `observations` 为所支持的物理观测名列表。规格表单按插件声明收集参数。
+技能开发者提交同名 JSON 与 Python 文件，通过 [插件登记入口](pack-submission.md) 安装到该部署。以 `press_plunger.json` 和 `press_plunger.py` 为机械技能示例。描述文件声明部件类型、绑定字段、机器人能力、前置条件、成功条件和错误种类。可声明 `criteria` 为测量项到 `{unit, min, max}` 的映射，以及 `observations` 为所支持的物理观测名列表。规格表单按插件声明收集参数。
 
 | 函数 | 输入 | 输出或责任 |
 | --- | --- | --- |
