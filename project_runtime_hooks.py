@@ -1209,7 +1209,14 @@ def install():
                     world=live_link@mount
                     points=np.asarray(list(product(*zip(extents.GetMin(),extents.GetMax()))))
                     corners=points@world[:3,:3].T+world[:3,3]
-                    shapes.append({'path':str(prim.GetPath()),'corners_world_m':corners.tolist()})
+                    shape = {'path': str(prim.GetPath()), 'corners_world_m': corners.tolist()}
+                    if cfg.get('mesh_vertices') and prim.IsA(UsdGeom.Mesh):
+                        from scipy.spatial import ConvexHull
+                        vertices = np.unique(np.asarray(UsdGeom.Mesh(prim).GetPointsAttr().Get()), axis=0)
+                        if len(vertices) > 4 and np.linalg.matrix_rank(vertices - vertices[0]) == 3:
+                            vertices = vertices[ConvexHull(vertices).vertices]
+                        shape['surface_world_m'] = (vertices @ world[:3,:3].T + world[:3,3]).tolist()
+                    shapes.append(shape)
             self.data_to_send={'success':bool(shapes),'shapes':shapes,'sim_time':float(self.ui_builder.my_world.current_time)};return
         if name=='ProjectKinematicSnapshot':
             from sim_backend import physics

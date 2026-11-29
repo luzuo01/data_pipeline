@@ -16,3 +16,5 @@
 订单含 `instruction` 和 `order`。后者含 `layouts` 和 `per_layout`。使用 `"placement":null` 表示工件已就位，从空手初态执行配方中的动作。默认流程先放置工件，后续动作顺序继承同一回合的物理状态。`parameters` 覆盖配方中同名的数值验收参数。中文规范句式由器材别名、配方名和参数组成，例如“用 G2 右臂在清洗仪上执行确认时间并启动超声（minutes=1）”。
 
 执行 `python submit_pack.py --url http://127.0.0.1:8786 submit refs.json order-1.json`，按返回的 status_url 查询。批量只换订单文件。生产回执记录布局、条数和试跑结果。每个已导出的回合在 `provenance/episode_XXXXXX/multiview.mp4` 保存同步拼接视频，镜头顺序在 `export_receipt.json` 的对应 sources 项。具体物理判据见该回合的 `independent-task-geometry.json`。
+
+接触类技能可以通过 `executor.geometry.gripper_contact_vertices(arm)` 读取当前手部碰撞网格凸包上的真实顶点。返回形状为 (N, 3) 的世界坐标，单位为米。

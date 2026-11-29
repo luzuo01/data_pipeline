@@ -129,6 +129,21 @@ class Geometry:
         if not np.isfinite(corners).all():raise ValueError('Nonfinite gripper collision bounds')
         return corners, hand
 
+    def gripper_contact_vertices(self, arm):
+        """Measured vertices on the convex hulls of enabled hand collision meshes, in world meters."""
+        hand = self.robot.client.command_any({
+            'command': 'ProjectGripperCollisionBounds', 'arm': arm, 'mesh_vertices': True,
+        })
+        if not isinstance(hand, dict) or hand.get('success') is not True:
+            raise ValueError('Native hand collision meshes are unavailable')
+        meshes = [shape['surface_world_m'] for shape in hand['shapes'] if shape.get('surface_world_m')]
+        if not meshes:
+            raise ValueError('The hand has no mesh colliders with contact vertices')
+        vertices = np.concatenate(meshes)
+        if vertices.ndim != 2 or vertices.shape[1] != 3 or not np.isfinite(vertices).all():
+            raise ValueError('Invalid hand collision vertices')
+        return vertices
+
     def packing_release_geometry(self, ref, obj, arm, *, yaw=None):
         """Plan to the mouth using the live held payload and native gripper bounds."""
         goal, excluded = self.target(ref, obj)
