@@ -4,6 +4,7 @@ All actions come from resolved actuator commands. The state vector never supplie
 missing action values. Diagnostic physics baselines cannot enter training exports.
 """
 import argparse,hashlib,json,os,shutil,xml.etree.ElementTree as ET
+import subprocess
 from pathlib import Path
 import numpy as np
 import pyarrow as pa
@@ -105,6 +106,29 @@ def native_arrays(run,*,require_gains=True):
         'drive_parameters_present':all('action.'+k in columns for k in ['stiffness','damping','effort_limit']),
         'pi_action_adapter_verified':False}
 
+def write_multiview(clips, path, length):
+    """Tile the exact validated episode clips in their exported feature order."""
+    from lerobot_v3 import verify_frame_time
+    import av
+    inputs = []
+    filters = []
+    for index, clip in enumerate(clips.values()):
+        inputs.extend(['-i', str(clip[0])])
+        filters.append(f'[{index}:v]scale=-2:360,setsar=1[v{index}]')
+    tiles = ''.join(f'[v{i}]' for i in range(len(clips)))
+    filters.append(tiles + (f'hstack=inputs={len(clips)}' if len(clips)>1 else 'null') + '[out]')
+    subprocess.run([str(ROOT/'.venv/bin/ffmpeg'), '-nostdin', '-loglevel', 'error', *inputs,
+                    '-filter_complex', ';'.join(filters), '-map', '[out]', '-an',
+                    '-c:v', 'libx264', '-pix_fmt', 'yuv420p', str(path)], check=True)
+    with av.open(str(path)) as movie:
+        count = 0
+        for frame in movie.decode(video=0):
+            verify_frame_time(frame, count, FPS, path)
+            count += 1
+        if count != length:
+            raise ValueError('Multiview frame count differs from trajectory')
+
+
 def export(runs,output,diagnostic=False):
     output=Path(output).resolve();runs=[Path(r).resolve() for r in runs]
     expected_parent=STORAGE/('diagnostic-exports' if diagnostic else 'exports')
@@ -147,7 +171,10 @@ def export(runs,output,diagnostic=False):
             statistics[key]=stats(a)
         raw=recording_path(run);info=json.loads((raw/'recording_info.json').read_text())
         clips={}
-        for camera,keyname in CAMERAS.items():
+        for camera in dict.fromkeys([*CAMERAS, *info['camera_info']]):
+            keyname = CAMERAS.get(camera, camera)
+            if 'observation.images.'+keyname in clips:
+                raise ValueError('Duplicate camera feature name')
             source=raw/'observations/videos'/info['camera_info'][camera]['output']['video']
             key='observation.images.'+keyname
             current[key],statistics[key],clips[key]=probe_clip(source,length,FPS)
@@ -173,7 +200,9 @@ def export(runs,output,diagnostic=False):
             if (run/name).exists():shutil.copy2(run/name,provenance/name)
         shutil.copy2(raw/'task_result.json',provenance/'native-task-result.json')
         dump(provenance/'control-spec.json',control_spec)
-        sources.append({'run':str(run),'episode_index':ep,'task_id':scene['task_template'],'scene_id':scene['scene_id'],
+        mosaic = provenance/'multiview.mp4'
+        write_multiview(clips,mosaic,length)
+        sources.append({'multiview':mosaic.relative_to(output).as_posix(),'camera_order':list(clips),'run':str(run),'episode_index':ep,'task_id':scene['task_template'],'scene_id':scene['scene_id'],
             'frames':length,'training_eligible':not diagnostic,'launch_sha256':digest(run/'launch.json')})
         episodes.append(episode);episode_stats.append(statistics);offset+=length
     shards.finish(tasks,episodes,episode_stats)

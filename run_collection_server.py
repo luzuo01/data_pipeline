@@ -1,7 +1,8 @@
 """Run the upstream collection server on the selected physical GPU."""
 from pathlib import Path
-import dataclasses,faulthandler,os,runpy,sys
+import dataclasses,faulthandler,os,runpy,signal,sys
 import random,numpy as np
+faulthandler.register(signal.SIGUSR2, all_threads=True)
 seed=int(os.environ.get('GENIE_EPISODE_SEED','20261120'));random.seed(seed);np.random.seed(seed)
 ROOT=Path('/home/vipuser/by/genie_sim')
 MODULE=Path(os.environ.get('GENIE_COLLECTION_MODULE',ROOT/'genie_sim-main/source/data_collection'))

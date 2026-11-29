@@ -12,8 +12,21 @@ def audit_plan_execution(run):
         a=json.loads(p.read_text())
         if not a.get('validated'):continue
         plan=json.loads(a['raw_response']);digest=hashlib.sha256(json.dumps(plan,sort_keys=True).encode()).hexdigest()
-        if digest!=a.get('plan_sha256') or a.get('receipt',{}).get('status')!=200:continue
-        if a.get('model') not in ['qwen-plus','qwen-max']:continue
+        if digest!=a.get('plan_sha256'):continue
+        if a.get('planner')=='registered_composed_operations':
+            from scene_contract import digest as file_digest
+            from task_plugins import source_file, load
+            from task_geometry import task_spec
+            launch=json.loads((run/'launch.json').read_bytes())
+            if plan['task_id']!='compose_tabletop':continue
+            snapshot=run/'source'
+            plugin=source_file('compose_tabletop',snapshot)
+            if plugin is None or launch['source_sha256'].get(plugin.name)!=file_digest(plugin):continue
+            scene=json.loads((run/'tasks'/launch['task']/launch['scene']/'scene_info.json').read_bytes())
+            spec=task_spec(scene,launch['robot_id'])
+            state=a['measured_state']
+            if plan['steps']!=load('compose_tabletop',snapshot).remaining_steps(spec,state['achieved']):continue
+        elif a.get('receipt',{}).get('status')!=200 or a.get('model') not in ['qwen-plus','qwen-max']:continue
         archives[digest]=plan
     segments=[];current=None
     for line in events_path.read_text().splitlines():

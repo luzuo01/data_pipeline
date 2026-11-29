@@ -42,3 +42,9 @@ id_ed25519*
 /evaluate_ret_00.json
 /insertion_geometry.json
 /vulkan.json
+
+/var/
+/GenieSimAssets
+/genie_sim-main
+/cache
+/secrets

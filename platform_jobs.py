@@ -57,7 +57,9 @@ def read_native_summary(job_id, root=ROOT):
         return None
     if job.get("job_id") != job_id:
         return None
-    return {"job_id": job_id, "status": job["status"], "success_counts": job.get("success_counts", {}),
+    from production_report import report
+    return {**({"production_report":report(job)} if "production" in job else {}),
+            "job_id": job_id, "status": job["status"], "success_counts": job.get("success_counts", {}),
             "attempt_count": len(job.get("attempts", [])), "dataset": job.get("dataset"),
             "worker_heartbeat_unix":job.get("worker_heartbeat_unix"),
             "budget_reason":job.get("budget_reason"), "storage_wait":job.get("storage_wait"),
@@ -70,7 +72,8 @@ def read_native_summary(job_id, root=ROOT):
             "missing_verifiers":job.get("missing_verifiers",[]),"failure":job.get("failure"),
             "code":job.get("code"),"validation":job.get("validation"),
             "collection_wait":job.get("collection_wait"),"reason":job.get("reason"),
-            "runtime_capabilities":job.get("runtime_capabilities")}
+            "runtime_capabilities":job.get("runtime_capabilities"),
+            **{key:job[key] for key in ('qualification_jobs','composed_skill_certificates','qualification_error') if key in job}}
 
 
 class Jobs:

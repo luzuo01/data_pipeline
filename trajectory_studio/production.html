@@ -1,0 +1,42 @@
+<!doctype html>
+<html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>器材与批量生产 · Genie Sim</title><link rel="stylesheet" href="/production.css"><script defer src="/production.js"></script></head>
+<body><header><a href="/">← 轨迹工作台</a><h1>器材与批量生产</h1></header><main>
+<details class="trial" style="grid-column:1/-1"><summary>新器材冷接入测试</summary><label>测试人代号<input id="operator"></label>
+<button type="button" id="beginTrial">冻结版本并开始记录</button>
+<label>开发者介入原因（发生时填写）<input id="intervention"></label><button type="button" id="recordIntervention">记录一次介入</button>
+<button type="button" id="trialReport">查看接入记录</button><button type="button" id="leaveTrial">退出本次记录</button><pre id="ledger"></pre></details>
+<section><h2>器材登记</h2><label>使用已入库的器材<select id="libraryAsset"></select></label>
+<button type="button" id="adopt">引用已有部件标注</button><hr><form id="equipment">
+<label>器材名称<input id="assetName" required maxlength="120"></label>
+<label>用途<select id="role"><option value="workpiece">可抓工件</option><option value="reference">托架</option></select></label>
+<label>模型文件<input id="file" type="file" accept=".usd,.usda,.usdc" required></label>
+<p>上传独立 USD，单位为米，Z 轴向上。在俯视图点选手柄或托位，也可从部件列表选择。</p>
+<canvas id="modelView" width="520" height="200" aria-label="模型碰撞与几何边界俯视图"></canvas>
+<label>主体<select id="body" required></select></label><label>手柄或托位<select id="feature" required></select></label>
+<label>可动部件（选填）<select id="actuator"></select></label><label>直线关节（选填）<select id="joint"></select></label>
+<details><summary>补充外观模型的物理参数</summary>
+<label><input id="colliders" type="checkbox">用模型几何生成碰撞体</label>
+<label>主体质量（kg，可选）<input id="mass" type="number" step="any" min="0"></label>
+<label>活动部件的运动方向<select id="direction"><option value="">沿用所选关节</option><option>X</option><option>-X</option><option>Y</option><option>-Y</option><option>Z</option><option>-Z</option></select></label>
+<label>最大行程（mm）<input id="travel" type="number" step="any"></label>
+<label>活动部件质量（kg）<input id="movingMass" type="number" step="any"></label>
+<label>回位刚度（N/m）<input id="stiffness" type="number" step="any"></label>
+<label>阻尼（N·s/m）<input id="damping" type="number" step="any"></label></details>
+<details><summary>绑定其他已安装动作的部件</summary><label>动作插件<select id="bindingAction"></select></label><div id="bindingFields"></div></details>
+<button>登记器材版本</button><output id="assetStatus"></output></form></section>
+<section><h2>技能登记</h2><form id="recipe"><label>技能名称<input id="recipeName" required maxlength="120" placeholder="双次按压"></label>
+<label>定义方式<select id="recipeMode"><option value="text">中文按压规格</option><option value="steps">组合已登记动作</option></select></label>
+<label id="textSpec">中文动作规格<input id="specification" value="连续按压活塞两次并复位"></label>
+<div id="stepsSpec" hidden><div id="rows"></div><button type="button" id="addStep">添加动作</button></div>
+<label>最小按压行程（mm）<input id="stroke" type="number" value="7" step="any" min=".001" required></label>
+<label>最大复位误差（mm）<input id="resetLimit" type="number" value="1" step="any" min="0" required></label>
+<label>最大枪身位移（mm）<input id="drift" type="number" value="5" step="any" min="0" required></label>
+<button>保存可复用技能</button><output id="skillStatus"></output></form></section>
+<section><h2>批量订单</h2><form id="orderForm"><label>工件版本<select id="workpiece" required></select></label><label>托架版本<select id="reference" required></select></label><label>放置后执行<select id="skill"></select></label>
+<label>不同布局数<input id="layouts" type="number" min="1" max="12" value="10" required></label><label>每个布局条数<input id="per" type="number" min="1" max="12" value="1" required></label>
+<label>托架位置<select id="locking"><option value="">允许变化</option><option value="fixed">固定台面坐标</option></select></label>
+<label id="coordinates" hidden>固定位置 X, Y（m）<input id="xy" placeholder="-0.105, -0.150"></label>
+<label>任务指令<textarea id="instruction" rows="3" required></textarea></label><button>匹配能力和成功条件</button>
+<pre id="preview" aria-live="polite"></pre><button type="button" id="produce" disabled>开始试跑与批量采集</button><output id="orderStatus"></output></form></section>
+<section class="report"><h2>生产回执</h2><label>订单号<input id="jobId" placeholder="提交后自动填写"></label><button type="button" id="refresh">刷新进度</button><pre id="report" aria-live="polite"></pre></section>
+</main></body></html>

@@ -1,5 +1,6 @@
 """Build runtime task packages from pinned USD assets and verified task geometry."""
 import json
+from functools import lru_cache
 from pathlib import Path
 import shutil
 import tempfile
@@ -10,7 +11,7 @@ from scipy.spatial.transform import Rotation
 from robot_adapters import ROOT, UnsupportedRequest
 from scene_catalog import ASSETS, rank, records
 from scene_contract import SCENE_FILES, content_id, digest, read_json, write_manifest
-from task_geometry import task_spec
+from task_geometry import bbox_corners, task_spec
 
 KNOWN_RENDERER_ASSETS = {"OmniPBR.mdl", "OmniGlass.mdl", "OmniSurface.mdl", "OmniPBR_ClearCoat.mdl", "OmniPBR_Opacity.mdl"}
 SOURCE_PHONE_SUPPORT = "/World/background/benchmark_table_019"
@@ -33,6 +34,82 @@ def world_bounds(stage, path, *, local=False):
     if bounds.IsEmpty() or not np.isfinite([lower, upper]).all() or (upper < lower).any():
         raise ValueError(f"Empty or invalid bounds on {path}")
     return lower, upper
+
+
+def collider_corners(roots, frame):
+    from pxr import Usd, UsdGeom, UsdPhysics
+
+    xforms = UsdGeom.XformCache()
+    bounds = UsdGeom.BBoxCache(Usd.TimeCode.Default(), ["default", "render", "proxy"])
+    inverse = np.linalg.inv(np.asarray(xforms.GetLocalToWorldTransform(frame)).T)
+    shapes = []
+    for root in roots:
+        for prim in Usd.PrimRange(root, Usd.TraverseInstanceProxies()):
+            if not prim.IsA(UsdGeom.Boundable) or not prim.HasAPI(UsdPhysics.CollisionAPI):
+                continue
+            if not UsdPhysics.CollisionAPI(prim).GetCollisionEnabledAttr().Get():
+                continue
+            extent = bounds.ComputeUntransformedBound(prim).ComputeAlignedRange()
+            if extent.IsEmpty():
+                raise ValueError(f"Empty collision geometry on {prim.GetPath()}")
+            corners = bbox_corners(np.array(extent.GetMin()), np.array(extent.GetMax()))
+            transform = inverse @ np.asarray(xforms.GetLocalToWorldTransform(prim)).T
+            shapes.append(corners @ transform[:3,:3].T + transform[:3,3])
+    if not shapes or not np.isfinite(shapes).all():
+        raise ValueError(f"Missing collision geometry in frame {frame.GetPath()}")
+    return np.asarray(shapes)
+
+
+@lru_cache(maxsize=4)
+def authored_gripper(path, tcp_frame):
+    from pxr import Usd
+
+    stage = Usd.Stage.Open(str(path))
+    root = stage.GetDefaultPrim()
+    tcp = root.GetChild(tcp_frame)
+    if not tcp:
+        raise ValueError(f"Missing gripper TCP {tcp_frame} in {path.name}")
+    links = [link for link in root.GetChildren() if link.GetName().startswith('gripper_r_')]
+    return collider_corners(links, tcp)
+
+
+def grasp_fixture_clearance(stage, metadata, adapter):
+    """Screen the registered top-down grasps against the fixture before spending a GPU trial."""
+    from pipeline.task_contracts.compose_tabletop import grasp_yaws
+
+    config = metadata['project_composed_goal']
+    goal = config['goal']
+    asset = config['assets']['workpiece']
+    if not goal['placement'] or 'annotations' not in asset:
+        return None
+    model = adapter.config.get('gripper_collision_usd')
+    if not model:
+        return None
+    hand = authored_gripper(ASSETS/model, adapter.config['tcp']['frame'].format(side='r'))
+    fixture = stage.GetPrimAtPath('/World/Objects/'+goal['reference'])
+    obstacles = collider_corners([fixture], fixture)
+    low = obstacles.min(axis=1)
+    high = obstacles.max(axis=1)
+    actor, reference = [metadata['layout'][goal[k]] for k in ('workpiece','reference')]
+    rotation = Rotation.from_quat(actor['xyzw'])
+    reference_rotation = Rotation.from_quat(reference['xyzw']).as_matrix()
+    grasp = asset['grasp']
+    center = actor['xyz'] + rotation.apply(grasp['offset_m'])
+    along = rotation.as_matrix()[:,grasp['axis']].copy()
+    along[2] = 0.
+    along = np.array([1.,0.,0.]) if np.linalg.norm(along)<.1 else along/np.linalg.norm(along)
+    down = np.array([0.,0.,-1.])
+    gaps = []
+    for yaw in dict.fromkeys((*grasp_yaws(grasp,0), *grasp_yaws(grasp,1))):
+        x = Rotation.from_rotvec([0,0,yaw]).apply(along)
+        frame = np.column_stack((x,np.cross(down,x),down))
+        corners = (hand @ frame.T + center-reference['xyz']) @ reference_rotation
+        # Positive separation on any axis rules out overlap for this pair of boxes.
+        axes = np.maximum(low-corners.max(axis=1)[:,None,:], corners.min(axis=1)[:,None,:]-high)
+        gaps.append(float(axes.max(axis=2).min()))
+    if max(gaps) <= 0:
+        raise ValueError(f"Grasp clearance blocked by fixture geometry in every candidate orientation ({max(gaps):.4f} m)")
+    return {'robot_usd':model,'geometry_sha256':content_id(hand.tolist()),'gaps_m':gaps}
 
 
 def set_pose(prim, xyz, xyzw):
@@ -404,6 +481,11 @@ def relocate(stage, metadata, source, support, rng, vary, task):
     radius, yaw = limits.get(task,(.012,.055))
     plane = np.asarray(support["bounds_xy_m"])
     occupied = []
+    composition = metadata.get('project_composed_goal')
+    goal = composition['goal'] if composition is not None else None
+    seated = goal is not None and goal['placement'] is None
+    if composition and 'annotations' in composition['assets']['workpiece']:
+        radius, yaw = .04, .16
     for name, row in metadata["layout"].items():
         if name == support["instance"]:
             continue
@@ -411,21 +493,38 @@ def relocate(stage, metadata, source, support, rng, vary, task):
         angles = Rotation.from_quat(row["xyzw"])
         original = xyz.copy()
         xyz[2] += height
-        if vary:
+        fixed = goal and 'fixed_reference_xy_m' in goal and name == goal['reference']
+        if vary and not fixed:
             delta = rng.uniform(-radius, radius, 2)
             xyz[:2] += delta
             angles = Rotation.from_rotvec([0, 0, float(rng.uniform(-yaw, yaw))]) * angles
+        if seated and name==goal['workpiece']:
+            reference = metadata['layout'][goal['reference']]
+            angles = Rotation.from_quat(reference['xyzw'])
+            offset = composition['assets']['reference']['placement_slot']['origin_m']
+            xyz = np.asarray(reference['xyz']) + angles.apply(offset)
         q = angles.as_quat().tolist()
         prim = stage.GetPrimAtPath("/World/Objects/" + name)
         set_pose(prim, xyz, q)
         low, high = world_bounds(stage, str(prim.GetPath()) + "/entity")
         if np.any(low[:2] < plane[0] + .006) or np.any(high[:2] > plane[1] - .006):
             raise ValueError(f"{name} footprint extends outside support")
-        gap = float(low[2] - support["height_m"])
+        supporting_height = support["height_m"]
+        if seated and name == goal['workpiece']:
+            profile = composition['assets']['reference']
+            if 'surface_m' in profile['placement_slot']:
+                feature = profile['annotations']['feature']
+                support_path = '/World/Objects/' + goal['reference'] + '/' + feature
+                _, top = world_bounds(stage, support_path)
+                supporting_height = top[2]
+            else:
+                # Older profiles describe the supported actor origin in fixture coordinates.
+                supporting_height = xyz[2] + row['entity_local_bbox']['min'][2]
+        gap = float(low[2] - supporting_height)
         if gap < -.014 or gap > .065:
             raise ValueError(f"{name} support gap outside preflight envelope: {gap:.4f} m")
         if any(np.min(np.minimum(high, top) - np.maximum(low, bottom)) > .003
-               for _, bottom, top in occupied):
+               for other, bottom, top in occupied if not (seated and {name,other}=={goal['workpiece'],goal['reference']})):
             raise ValueError(f"{name} initial bounding overlap")
         occupied.append((name, low, high))
         row.update(xyz=xyz.tolist(), xyzw=q)
@@ -470,12 +569,36 @@ def add_distractor(stage, metadata, support, occupied, rng):
     raise ValueError("No compatible distractor fits the sampled tabletop")
 
 
+def adjust_work_surface(stage, support, height):
+    from pxr import Gf, UsdGeom
+
+    # The calibrated scene uses a standalone horizontal slab. Moving a complete
+    # table assembly could move its legs through the ground.
+    plate = UsdGeom.Cube.Get(stage, support['prim'])
+    if support['asset_id'] != 'chemlab_scene_table' or not plate:
+        raise ValueError('This support does not expose an adjustable work surface')
+    low, high = world_bounds(stage, support['prim'])
+    if height <= high[2]-low[2]:
+        raise ValueError('Work surface would intersect the floor')
+    xform = UsdGeom.Xformable(plate.GetPrim())
+    prior = xform.GetOrderedXformOps()
+    offset = xform.AddTranslateOp(opSuffix='work_surface_height')
+    offset.Set(Gf.Vec3d(0.,0.,height-high[2]))
+    xform.SetXformOpOrder([offset,*prior],xform.GetResetXformStack())
+    height_m = float(world_bounds(stage, support['prim'])[1][2])
+    return {**support,'height_m':height_m}
+
+
 def compile_scene(task, source_id, adapter, workspace, *, mode, seed, variation=(), background=None,
-                  support_asset=None, goal=None, container_selection=None):
+                  support_asset=None, goal=None, container_selection=None, composition=None):
     from pxr import UsdGeom, UsdLux
     if task == "weigh_medicine_vial" and mode != "existing":
         raise ValueError("Weighing requires the existing calibrated instrument scene")
-    base_task = "phone_packaging" if container_selection is not None else task
+    if composition is not None:
+        from composed_goal import SOURCE_TASK, author_objects as author_composition
+        base_task = SOURCE_TASK
+    else:
+        base_task = "phone_packaging" if container_selection is not None else task
     stage, metadata, task_info, profile = import_source(base_task, source_id, adapter, workspace)
     if UsdGeom.GetStageUpAxis(stage) != "Z" or abs(UsdGeom.GetStageMetersPerUnit(stage)-1.) > 1e-6:
         raise ValueError("Task scene must use Z up and metres")
@@ -484,6 +607,8 @@ def compile_scene(task, source_id, adapter, workspace, *, mode, seed, variation=
     if container_selection is not None:
         from container_scene import author_objects
         author_objects(stage, metadata, task_info, container_selection, source, adapter)
+    if composition is not None:
+        author_composition(stage,metadata,task_info,composition,source,adapter)
     support = source
     background_id = None
     floor_alignment = None
@@ -494,6 +619,8 @@ def compile_scene(task, source_id, adapter, workspace, *, mode, seed, variation=
         background_id = introduce_background(stage, background)
         if support_asset:
             support = replace_support(stage, metadata, source, support_asset)
+        if composition is not None and 'work_surface_height_m' in composition['goal']:
+            support = adjust_work_surface(stage,support,composition['goal']['work_surface_height_m'])
         if not stage.GetPrimAtPath(support["prim"]):
             raise ValueError("Background replacement requires an independent support asset")
         if background and support_asset and stage.GetPrimAtPath(SOURCE_PHONE_PLANE):
@@ -501,6 +628,8 @@ def compile_scene(task, source_id, adapter, workspace, *, mode, seed, variation=
         if background:
             floor_alignment = align_room_floor(stage,support)
         changes, occupied = relocate(stage, metadata, source, support, rng, "layout" in variation, task)
+        if composition is not None:
+            metadata['project_composed_goal']['support'] = support
         if "distractors" in variation:
             distractor = add_distractor(stage, metadata, support, occupied, rng)
         lighting = UsdLux.DomeLight.Get(stage, "/World/CollectionDome")
@@ -511,13 +640,30 @@ def compile_scene(task, source_id, adapter, workspace, *, mode, seed, variation=
             lighting.CreateIntensityAttr(lighting_value)
     contents = {name: {"asset_id":row["usd"], "xyz":row["xyz"], "xyzw":row["xyzw"]}
                 for name,row in metadata["layout"].items()}
+    layout = {"support":support,"objects":contents}
+    if composition is not None and 'robot_base_pose' in composition['goal']:
+        base = composition['goal']['robot_base_pose']
+        initial = task_info['robot']['robot_init_pose']
+        orientation = Rotation.from_euler('z',base['yaw_deg'],degrees=True).as_quat()
+        initial.update(position=[*base['xy_m'],initial['position'][2]],
+                       quaternion=orientation[[3,0,1,2]].tolist())
+        layout['robot_init_pose'] = {
+            'position': initial['position'], 'quaternion': initial['quaternion'],
+        }
     identity = {"task": task, "source_scene_id": source_id, "mode": mode, "seed": seed,
                 "support": support, "background": background_id, "poses": changes,
                 "distractor": contents.get(distractor),
-                "layout_sha256":content_id({"support":support,"objects":contents}),
+                "layout_sha256":content_id(layout),
                 "variation": list(variation)}
+    if 'robot_init_pose' in layout:
+        identity['robot_init_pose'] = layout['robot_init_pose']
     if container_selection is not None:
         identity["container_placement"] = metadata["project_container_placement"]
+    if composition is not None:
+        identity['composed_goal'] = metadata['project_composed_goal']
+        clearance = grasp_fixture_clearance(stage, metadata, adapter)
+        if clearance is not None:
+            identity['grasp_fixture_clearance'] = clearance
     if floor_alignment:
         identity["background_floor_alignment"] = floor_alignment
     if lighting_value is not None:
@@ -565,9 +711,13 @@ def screen_supports(task, adapter, inventory, target):
     return eligible,rejected
 
 
-def prepare_scenes(task, adapter, request, target, api, *, trajectory=None, goal=None, container_selection=None):
+def prepare_scenes(task, adapter, request, target, api, *, trajectory=None, goal=None, container_selection=None, composition=None):
     mode, amount = request["mode"], request["scene_count"]
-    base_task = "phone_packaging" if container_selection is not None else task
+    if composition is not None:
+        from composed_goal import SOURCE_TASK
+        base_task = SOURCE_TASK
+    else:
+        base_task = "phone_packaging" if container_selection is not None else task
     inventory = list(records())
     backgrounds, background_receipt = [None], None
     supports, support_receipt = [None], None
@@ -590,12 +740,18 @@ def prepare_scenes(task, adapter, request, target, api, *, trajectory=None, goal
         actual_ids = [s for s in actual_ids if s in ("0", "1")]
     if mode == "compose_from_library":
         actual_ids = [s for s in actual_ids if s in ("0", "1")]
+    registered_order = bool(composition and 'annotations' in composition['workpiece'])
+    if registered_order:
+        # All layouts in an equipment order share one bench and its measured height.
+        actual_ids = sorted(actual_ids)[:1]
     if not actual_ids:
         raise UnsupportedRequest("No compatible source scene templates", missing_assets=[task])
     candidates, rejected = [], []
     seed = request.get("seed", 20261124)
     # Explicit scene IDs and fixed layout seeds remain in the requested scope.
-    reserve_count = 0 if "scene_ids" in request or "seed" in request else min(2, 12-amount)
+    reserve_count = 2*amount if registered_order else min(2, 12-amount)
+    if "scene_ids" in request or "seed" in request:
+        reserve_count = 0
     if mode == "existing":
         if "scene_ids" not in request:
             actual_ids = sorted(actual_ids, key=lambda value: value in ("0", "1"))
@@ -607,7 +763,9 @@ def prepare_scenes(task, adapter, request, target, api, *, trajectory=None, goal
         pairs = sorted(((b, s) for b in range(len(backgrounds)) for s in range(len(supports))),
                        key=lambda pair: (sum(pair), max(pair), pair))
         attempts = []
-        for i in range(12):
+        # Registered equipment can require more samples to find ten distinct, supported layouts.
+        draws = max(12, 6*(amount+reserve_count)) if registered_order else 12
+        for i in range(draws):
             b, s = pairs[i % len(pairs)]
             attempts.append((actual_ids[i % len(actual_ids)], backgrounds[b], supports[s], (seed+i) % 2**31))
     for source_id, background, support, realization_seed in attempts:
@@ -620,7 +778,7 @@ def prepare_scenes(task, adapter, request, target, api, *, trajectory=None, goal
             try:
                 scene_id, manifest = compile_scene(task, source_id, adapter, workspace, mode=mode,
                     seed=realization_seed, variation=variation, background=background, support_asset=support,
-                    goal=goal, container_selection=container_selection)
+                    goal=goal, container_selection=container_selection, composition=composition)
                 folder = target / scene_id
                 if folder.exists():
                     raise ValueError("Repeated scene identity")

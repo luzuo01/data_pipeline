@@ -50,6 +50,9 @@ def isaac_collection(payload, on_native_job):
     # Worker-only import: catalog, web and status run without the GPU/Python stack.
     from natural_backend import submit
     options = {}
+    if "production_version" in payload:
+        from production_catalog import Catalog
+        options["production"] = Catalog().frozen_order(payload["production_version"], payload["instruction"])
     if "scene_request" in payload:
         options["scene_options"] = payload["scene_request"]
     if "successes_per_scene" in payload:
@@ -61,7 +64,7 @@ def isaac_collection(payload, on_native_job):
     result=submit(payload["instruction"], robot_id=payload["robot_id"],
                   task_ids=payload.get("task_ids"), scenes=payload["scenes"],
                   execute=payload["execute"], on_prepared=on_native_job,
-                  dataset_format=payload["dataset_format"], **options)
+                  dataset_format=payload.get("dataset_format", DATASET_FORMAT), **options)
     if "job_id" not in result and result.get("status") in {"unsupported","capability_gap"}:
         error=UnsupportedRequest(result.get("message",result.get("reason","Skill unavailable")))
         error.details.update(result)
@@ -110,7 +113,7 @@ class Registry:
         allowed = required | ({"robot_id", "task_ids", "scenes", "execute", "dataset_format"}
                               if spec.collection else set())
         if name == "isaac_physx":
-            allowed |= {"task_id", "scene_request", "successes_per_scene", "trajectory_request", "skill_goal"}
+            allowed |= {"task_id", "scene_request", "successes_per_scene", "trajectory_request", "skill_goal", "production_version"}
         if required - payload.keys() or payload.keys() - allowed:
             raise ValueError(f"Missing fields {sorted(required - payload.keys())}; unknown fields {sorted(payload.keys() - allowed)}")
         for field in spec.inputs:
@@ -129,6 +132,12 @@ class Registry:
         scope = self.scopes[name]
         cfg = {"robot_id": scope["robot_ids"][0], "scenes": list(scope["scenes"]),
                "execute": False, "dataset_format": dataset_format, **payload}
+        if "production_version" in cfg:
+            from production_catalog import Catalog
+            if (cfg["robot_id"] != DEFAULT_ROBOT or cfg["scenes"] != list(scope["scenes"])
+                    or set(cfg) & {"skill_goal","task_id","task_ids","trajectory_request","scene_request","successes_per_scene"}):
+                raise ValueError("冻结订单已指定机器人、布局和采集配额")
+            Catalog().frozen_order(cfg["production_version"], cfg["instruction"])
         if "task_id" in cfg:
             if "task_ids" in cfg:
                 raise ValueError("Provide task_id or task_ids")

@@ -199,6 +199,493 @@
           }
         }
       }
+    },
+    "/v1/production/catalog": {
+      "get": {
+        "operationId": "productionCatalog",
+        "summary": "List equipment, skill versions and installed controllers",
+        "responses": {
+          "200": {
+            "description": "List equipment, skill versions and installed controllers",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid intake"
+          },
+          "422": {
+            "description": "Physical binding or capability gap"
+          }
+        }
+      }
+    },
+    "/v1/production/adopt": {
+      "post": {
+        "operationId": "adoptEquipment",
+        "summary": "Freeze an existing native equipment profile",
+        "requestBody": {"required": true, "content": {"application/json": {"schema": {"type": "object", "required": ["asset_id"], "properties": {"asset_id": {"type": "string"}}}}}},
+        "responses": {"201": {"description": "Registered equipment version"}, "422": {"description": "Unavailable source equipment"}}
+      }
+    },
+    "/v1/production/inspect": {
+      "post": {
+        "operationId": "inspectEquipment",
+        "summary": "Inspect a self-contained USD and list selectable geometry",
+        "parameters": [
+          {
+            "in": "header",
+            "name": "X-Genie-Trial",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "required": [
+                  "filename",
+                  "content"
+                ],
+                "properties": {
+                  "filename": {
+                    "type": "string"
+                  },
+                  "content": {
+                    "type": "string",
+                    "contentEncoding": "base64"
+                  }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Inspect a self-contained USD and list selectable geometry",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid intake"
+          },
+          "422": {
+            "description": "Physical binding or capability gap"
+          }
+        }
+      }
+    },
+    "/v1/production/assets": {
+      "post": {
+        "operationId": "registerEquipment",
+        "summary": "Bind geometry and physics, then register an immutable equipment version",
+        "parameters": [
+          {
+            "in": "header",
+            "name": "X-Genie-Trial",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "required": [
+                  "model",
+                  "name",
+                  "role",
+                  "body",
+                  "feature"
+                ],
+                "properties": {
+                  "model": {
+                    "type": "object",
+                    "required": [
+                      "filename",
+                      "content"
+                    ],
+                    "properties": {
+                      "filename": {
+                        "type": "string"
+                      },
+                      "content": {
+                        "type": "string",
+                        "contentEncoding": "base64"
+                      }
+                    }
+                  },
+                  "name": {
+                    "type": "string"
+                  },
+                  "role": {
+                    "enum": [
+                      "workpiece",
+                      "reference"
+                    ]
+                  },
+                  "body": {
+                    "type": "string"
+                  },
+                  "feature": {
+                    "type": "string"
+                  },
+                  "actuator": {
+                    "type": "string"
+                  },
+                  "joint": {
+                    "type": "string"
+                  },
+                  "build_colliders": {
+                    "type": "boolean"
+                  },
+                  "body_mass_kg": {
+                    "type": "number"
+                  },
+                  "slider": {
+                    "type": "object"
+                  },
+                  "bindings": {
+                    "type": "object"
+                  }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "201": {
+            "description": "Bind geometry and physics, then register an immutable equipment version",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid intake"
+          },
+          "422": {
+            "description": "Physical binding or capability gap"
+          }
+        }
+      }
+    },
+    "/v1/production/skills": {
+      "post": {
+        "operationId": "registerRecipe",
+        "summary": "Register a Chinese specification or ordered reusable recipe",
+        "parameters": [
+          {
+            "in": "header",
+            "name": "X-Genie-Trial",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "required": [
+                  "name"
+                ],
+                "properties": {
+                  "name": {
+                    "type": "string"
+                  },
+                  "specification": {
+                    "type": "string"
+                  },
+                  "steps": {
+                    "type": "array",
+                    "items": {
+                      "type": "object"
+                    }
+                  },
+                  "limits_mm": {
+                    "type": "object"
+                  }
+                },
+                "oneOf": [
+                  {
+                    "required": [
+                      "specification"
+                    ]
+                  },
+                  {
+                    "required": [
+                      "steps"
+                    ]
+                  }
+                ]
+              }
+            }
+          }
+        },
+        "responses": {
+          "201": {
+            "description": "Register a Chinese specification or ordered reusable recipe",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid intake"
+          },
+          "422": {
+            "description": "Physical binding or capability gap"
+          }
+        }
+      }
+    },
+    "/v1/production/preview": {
+      "post": {
+        "operationId": "previewProduction",
+        "summary": "Resolve roles, operations, physical criteria and quotas",
+        "parameters": [
+          {
+            "in": "header",
+            "name": "X-Genie-Trial",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "required": [
+                  "instruction",
+                  "order"
+                ],
+                "properties": {
+                  "instruction": {
+                    "type": "string"
+                  },
+                  "order": {
+                    "type": "object",
+                    "additionalProperties": false,
+                    "required": [
+                      "workpiece",
+                      "reference",
+                      "layouts",
+                      "per_layout"
+                    ],
+                    "properties": {
+                      "workpiece": {
+                        "type": "string"
+                      },
+                      "reference": {
+                        "type": "string"
+                      },
+                      "skill": {
+                        "type": "string"
+                      },
+                      "layouts": {
+                        "type": "integer",
+                        "minimum": 1,
+                        "maximum": 12
+                      },
+                      "per_layout": {
+                        "type": "integer",
+                        "minimum": 1,
+                        "maximum": 12
+                      },
+                      "fixed_reference_xy_m": {
+                        "type": "array",
+                        "items": {
+                          "type": "number"
+                        },
+                        "minItems": 2,
+                        "maxItems": 2
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Resolve roles, operations, physical criteria and quotas",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid intake"
+          },
+          "422": {
+            "description": "Physical binding or capability gap"
+          }
+        }
+      }
+    },
+    "/v1/production/trials": {
+      "post": {
+        "operationId": "startColdTrial",
+        "summary": "Freeze a release before the independent operator opens the assets",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "required": [
+                  "operator"
+                ],
+                "properties": {
+                  "operator": {
+                    "type": "string"
+                  }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "201": {
+            "description": "Freeze a release before the independent operator opens the assets",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid intake"
+          },
+          "422": {
+            "description": "Physical binding or capability gap"
+          }
+        }
+      }
+    },
+    "/v1/production/trials/{id}": {
+      "get": {
+        "operationId": "getColdTrial",
+        "summary": "Read timed user annotations and operator-declared interventions",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Read timed user annotations and operator-declared interventions",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid intake"
+          },
+          "422": {
+            "description": "Physical binding or capability gap"
+          }
+        }
+      }
+    },
+    "/v1/production/trials/intervention": {
+      "post": {
+        "operationId": "recordIntervention",
+        "summary": "Record developer assistance in a cold trial",
+        "parameters": [
+          {
+            "in": "header",
+            "name": "X-Genie-Trial",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "required": [
+                  "reason"
+                ],
+                "properties": {
+                  "reason": {
+                    "type": "string"
+                  }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Record developer assistance in a cold trial",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid intake"
+          },
+          "422": {
+            "description": "Physical binding or capability gap"
+          }
+        }
+      }
     }
   },
   "components": {
@@ -269,15 +756,39 @@
           "skill_goal": {
             "type": "object",
             "additionalProperties": false,
-            "required": ["skill"],
+            "required": [
+              "skill"
+            ],
             "properties": {
-              "skill": {"type": "string", "pattern": "^[a-zA-Z0-9_-]{1,80}$"},
-              "actor": {"type": "string", "pattern": "^[a-zA-Z0-9_-]{1,80}$"},
-              "target_limit": {"enum": ["min", "max"]},
-              "angle_deg": {"type": "number", "description": "Signed rotation angle about world Z for the held-rotation probe."},
-              "completion": {"const": "pack_phone", "description": "Use the certified rotation before placing only the phone in the box base."}
+              "skill": {
+                "type": "string",
+                "pattern": "^[a-zA-Z0-9_-]{1,80}$"
+              },
+              "actor": {
+                "type": "string",
+                "pattern": "^[a-zA-Z0-9_-]{1,80}$"
+              },
+              "target_limit": {
+                "enum": [
+                  "min",
+                  "max"
+                ]
+              },
+              "angle_deg": {
+                "type": "number",
+                "description": "Signed rotation angle about world Z for the held-rotation probe."
+              },
+              "completion": {
+                "const": "pack_phone",
+                "description": "Use the certified rotation before placing only the phone in the box base."
+              }
             },
             "description": "A standalone RobotAPI skill goal. The active robot and asset determine whether adaptation is available."
+          },
+          "production_version": {
+            "type": "string",
+            "pattern": "^order_[a-f0-9]{32}$",
+            "description": "Frozen order returned by production/preview. Set execute=true for collection."
           }
         }
       },
@@ -285,19 +796,60 @@
         "type": "object",
         "additionalProperties": false,
         "properties": {
-          "total_episodes": {"type": "integer", "minimum": 1, "maximum": 144},
-          "duplicate_policy": {"enum": ["distinct", "allow", "replay"], "default": "distinct"},
-          "duplicate_intent": {"type": "string", "maxLength": 512},
-          "reference_run": {"type": "string", "pattern": "^[a-zA-Z0-9_-]{1,128}$"},
-          "lineage_id": {"type": "string", "pattern": "^[a-zA-Z0-9_-]{1,128}$"},
+          "total_episodes": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 144
+          },
+          "duplicate_policy": {
+            "enum": [
+              "distinct",
+              "allow",
+              "replay"
+            ],
+            "default": "distinct"
+          },
+          "duplicate_intent": {
+            "type": "string",
+            "maxLength": 512
+          },
+          "reference_run": {
+            "type": "string",
+            "pattern": "^[a-zA-Z0-9_-]{1,128}$"
+          },
+          "lineage_id": {
+            "type": "string",
+            "pattern": "^[a-zA-Z0-9_-]{1,128}$"
+          },
           "distinct_dimensions": {
             "type": "array",
             "uniqueItems": true,
-            "items": {"enum": ["background", "support", "layout", "distractors", "lighting"]}
+            "items": {
+              "enum": [
+                "background",
+                "support",
+                "layout",
+                "distractors",
+                "lighting"
+              ]
+            }
           }
         },
-        "if": {"required": ["duplicate_policy"], "properties": {"duplicate_policy": {"const": "replay"}}},
-        "then": {"required": ["reference_run"]}
+        "if": {
+          "required": [
+            "duplicate_policy"
+          ],
+          "properties": {
+            "duplicate_policy": {
+              "const": "replay"
+            }
+          }
+        },
+        "then": {
+          "required": [
+            "reference_run"
+          ]
+        }
       },
       "Accepted": {
         "type": "object",

@@ -14,7 +14,11 @@ for event in events:
   usd=np.asarray(snapshot['usd_links'][name])
   rows.append({'phase':event['phase'],'link':name,'position_error_m':float(np.linalg.norm(actual[:3,3]-usd[:3,3])),
     'rotation_error_rad':float(Rotation.from_matrix(actual[:3,:3].T@usd[:3,:3]).magnitude())})
-passed=bool(rows) and any(r['phase']=='model_snapshot_after_grasp' for r in rows) and all(r['position_error_m']<.002 and r['rotation_error_rad']<.02 for r in rows)
+launch=json.loads((run/'launch.json').read_bytes())
+scene=json.loads((run/'tasks'/launch['task']/launch['scene']/'scene_info.json').read_bytes())
+goal=scene.get('project_composed_goal',{}).get('goal',{})
+expected='model_snapshot_after_operation' if goal.get('placement','grasp') is None else 'model_snapshot_after_grasp'
+passed=bool(rows) and any(r['phase']==expected for r in rows) and all(r['position_error_m']<.002 and r['rotation_error_rad']<.02 for r in rows)
 result={'passed':passed,'samples':rows}
 (run/'render-state-validation.json').write_text(json.dumps(result,indent=2))
 print(json.dumps({'passed':passed,'samples':len(rows),'max_position_error_m':max([r['position_error_m'] for r in rows],default=None),

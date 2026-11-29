@@ -24,6 +24,8 @@ SCENE_SENSITIVE_FAILURES = {
     "shape_grasp_not_stable_over_aperture", "axial_insertion_stalled",
     "payload_not_cleared_during_release",
     "failed_passage_evidence_after_containment",
+    "PLUNGER_UNREACHABLE", "FIXTURE_BINDING_NOT_SEATED", "FIXTURE_DISPLACED_DURING_APPROACH",
+    "composed_lift_unreachable", "composed_grasp_slipped",
 }
 
 
@@ -39,10 +41,12 @@ def pinned_code():
              "collection_scope.py", "natural_backend.py", "prepare_skill_plans.py",
              "scene_composer.py", "scene_catalog.py", "asset_retrieval.py", "genie_extensions.py",
              "trajectory_diversity.py", "trajectory_admission.py", "trajectory_replay.py",
-             "container_goal.py", "container_scene.py",
+             "container_goal.py", "container_scene.py", "composed_goal.py", "composed_skills.py", "composed_qualification.py",
+             "production_catalog.py", "production_assets.py", "production_trial.py", "production_report.py",
              "balance_skills.py", "xpr_path_planner.py",
              "output/insertion-certificate.json", "output/insertion_target_v2.json"]
-    for directory in ("pipeline/task_contracts", "pipeline/robots", "configs"):
+    for directory in ("pipeline/task_contracts", "pipeline/robots", "pipeline/interaction_assets",
+                      "pipeline/interaction_skills", "configs"):
         files += [str(path.relative_to(ROOT)) for path in (ROOT/directory).glob("*")
                   if path.suffix in {".json",".py"} and path.is_file()]
     return content_id({name: digest(ROOT / name) for name in sorted(set(files))})
@@ -84,6 +88,14 @@ def archive_trial(run, trial, job, scene):
         signature = scene_failure(run)
         if signature:
             trial["scene_failure_signature"] = signature
+        if trial['task'].endswith('_compose_tabletop'):
+            log=run/'evidence/skill-execution.jsonl'
+            if log.is_file():
+                failures=[row for row in (json.loads(line) for line in log.read_text().splitlines())
+                          if row.get('event')=='step_failed']
+                if failures:
+                    failure=failures[-1]
+                    trial['skill_failure']={key:failure[key] for key in ('step','error_type','details') if key in failure}
         return
     try:
         fingerprint = motion_fingerprint(run)
@@ -158,6 +170,14 @@ def scene_failure(run):
     preflight = run / "evidence/scene-physics-preflight.json"
     if preflight.is_file() and read_json(preflight).get("passed") is False:
         return "initial_support_or_stability"
+    geometry = run / "independent-task-geometry.json"
+    if geometry.is_file():
+        verdict = read_json(geometry)
+        for name, passed in verdict.get("checks", {}).items():
+            metric = verdict.get("metrics", {}).get(name)
+            reason = metric.get("reason") if isinstance(metric, dict) else None
+            if passed is False and reason == "FIXTURE_DISPLACED_DURING_PRESS_SEQUENCE":
+                return f"{reason}/{name}"
     path = run / "evidence/skill-execution.jsonl"
     if path.is_file():
         for row in reversed(path.read_text().splitlines()):
@@ -403,7 +423,8 @@ def execute(job, job_path, options):
                 replacement=None
                 if (not counts[task][scene_id] and not options.scenes and options.trial_seed is None
                         and len(trials)<limits["attempts_per_scene"] and time.time()<deadline):
-                    replacement=choose_replacement(binding.get("reserves",[]),trials,scene_id)
+                    replacement=choose_replacement(binding.get("reserves",[]),trials,scene_id,
+                                                   flexible_production=bool(job.get("layout_selection")))
                 if replacement:
                     next_id,reason=replacement
                     alternate=binding["scene_sources"][next_id]

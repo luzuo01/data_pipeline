@@ -31,6 +31,9 @@ SAMPLE_EXPORTS = (
 )
 STATIC = {
     "/": ("index.html", "text/html; charset=utf-8"),
+    "/production": ("production.html", "text/html; charset=utf-8"),
+    "/production.js": ("production.js", "text/javascript; charset=utf-8"),
+    "/production.css": ("production.css", "text/css; charset=utf-8"),
     "/studio.css": ("studio.css", "text/css; charset=utf-8"),
     "/studio.js": ("studio.js", "text/javascript; charset=utf-8"),
 }
@@ -217,13 +220,13 @@ def create_studio(api, jobs, ready, exports, posters, library, cache):
         host = env.get("HTTP_HOST", "")
         if not re.fullmatch(r"(?:localhost|127\.0\.0\.1)(?::\d+)?", host):
             return json_response(start, {"error": "本工作台仅允许从本机访问"}, "403 Forbidden")
-        if path == "/v1/jobs" and method == "POST":
+        if path.startswith("/v1/production/") or (path == "/v1/jobs" and method == "POST"):
             if env.get("HTTP_ORIGIN", f"http://{host}") != f"http://{host}":
                 return json_response(start, {"error": "提交来源不匹配"}, "403 Forbidden")
-            if not ready():
+            if path == "/v1/jobs" and not ready():
                 return json_response(start, {"error": "采集服务暂不可用"}, "503 Service Unavailable")
             return api(env, start)
-        if path == "/v1/capabilities" and method == "GET":
+        if method == "GET" and (path == "/v1/capabilities" or re.fullmatch(r"/v1/jobs/[a-f0-9]{32}", path)):
             return api(env, start)
         if method in ("GET", "HEAD") and path in STATIC:
             file, mime = STATIC[path]

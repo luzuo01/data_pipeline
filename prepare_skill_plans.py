@@ -5,6 +5,7 @@ import numpy as np
 from scipy.spatial.transform import Rotation
 from asset_retrieval import load_index, catalog
 from container_goal import TASK_ID as CONTAINER_TASK, asset_gap, validate_goal
+from composed_goal import TASK_ID as COMPOSED_TASK
 from robot_adapters import ROOT,load_robot,UnsupportedRequest
 from task_geometry import task_spec
 from structured_planner import StructuredPlanner
@@ -101,6 +102,25 @@ def retrieval(api,queries,specs):
         'queries':results,'scene_constrained_selection':selected,
         'policy':'Semantic ranking locates candidates. Official asset bindings and geometry constrain the plan; reachability and collision are verified at execution.'}
 
+def resolved_composition_assets(composition, specs):
+    """Use the exact USD profiles already selected and validated for this task."""
+    profiles = {composition[role]['asset_id']: composition[role] for role in ('workpiece', 'reference')}
+    selected = {}
+    for spec in specs:
+        assets = {}
+        for instance in sorted(set(spec['manipulated_objects']) | set(spec['bindings'].values())):
+            asset = spec['objects'][instance]
+            asset_id = asset['asset_id']
+            profile = profiles.get(asset_id)
+            if profile is None or not Path(profile['source_usd']).is_file():
+                raise UnsupportedRequest('Composed scene does not match a selected asset profile',
+                                         missing_assets=[asset_id])
+            assets[instance] = {'asset_id':asset_id, 'bbox':asset['bbox'],
+                                'grasp_profiles':spec['grasp_profiles'].get(instance, []),
+                                'interaction_metadata_available':True}
+        selected[spec['scene_id']] = assets
+    return {'scene_constrained_selection':selected, 'policy':'Exact composed asset bindings'}
+
 def main():
     global CURRENT_JOB
     p=argparse.ArgumentParser();p.add_argument('instruction',nargs='?');p.add_argument('--instruction-file');p.add_argument('--robot-id',default='g2crsb90d')
@@ -131,7 +151,8 @@ def main():
     unknown=set(a.tasks)-set(TASKS)-set(DYNAMIC_TASKS)
     if unknown:raise UnsupportedRequest('Task has no supported asset/skill contract',missing_skills=sorted(unknown))
     jobid=time.strftime('%Y%m%d-%H%M%S')+'-skills-'+uuid.uuid4().hex[:16]
-    output=ROOT/'jobs'/jobid;output.mkdir()
+    output=ROOT/'jobs'/jobid
+    output.mkdir(parents=True)
     CURRENT_JOB=output/'job.json'
     job={'job_id':jobid,'instruction':a.instruction,'robot_id':a.robot_id,'status':'preparing_skill_plans',
         'success_counts':{},'task_bindings':{},'plan':{'robot':a.robot_id,'tasks':[]},'attempts':[],
@@ -163,23 +184,32 @@ def main():
         scene_sources={}
         reserve_ids=[]
         container_asset_receipt=None
-        if name==CONTAINER_TASK and not scene_options:
-            raise ValueError("Containment goals require a prepared tabletop scene")
+        if name in (CONTAINER_TASK,COMPOSED_TASK) and not scene_options:
+            raise ValueError('Dynamic goals require a prepared tabletop scene')
         if scene_options:
             location=output/'scenes'/source_id
             selection=None
+            composition=None
             if name==CONTAINER_TASK:
                 from container_scene import choose_pair
                 goal=validate_goal(goals[name],a.instruction)
                 selection,container_asset_receipt=choose_pair(goal,adapter,api,ROOT/'GenieSimAssets')
                 job['asset_retrieval'][name]=container_asset_receipt
+            elif name==COMPOSED_TASK:
+                from composed_goal import select
+                composition=select(goals[name],ROOT/'GenieSimAssets',a.instruction)
             additions,report=prepare_scenes(name,adapter,scene_options,location,api,
-                                           trajectory=trajectory,goal=goals.get(name) if selection is None else None,
-                                           container_selection=selection)
+                                           trajectory=trajectory,goal=goals.get(name) if selection is None and composition is None else None,
+                                           container_selection=selection,composition=composition)
             if selection is not None and not additions:
                 raise asset_gap("找到了匹配物体和容器，但无法编译可用于执行的桌面场景",
                                 ["compatible_tabletop_layout"], code="ASSET_GEOMETRY_INCOMPATIBLE",
                                 candidates=report["rejected"])
+            if composition and not additions and 'fixed_reference_xy_m' in composition['goal']:
+                from composed_goal import unsupported
+                error=unsupported('固定托架位置未能生成可行布局','FIXED_LAYOUT_INFEASIBLE')
+                error.details['scene_preflight']=report
+                raise error
             job['scene_preflight'][name]=report
             scene_sources={item['scene_id']:item for item in additions}
             scene_ids=list(scene_sources)
@@ -194,7 +224,7 @@ def main():
             from trajectory_diversity import episode_quotas
             quotas=episode_quotas(scene_ids,total_episodes=totals,per_scene=quota_override,
                                   requested_scene_count=scene_options['scene_count'] if scene_options else len(a.scenes))
-        elif name in (CONTAINER_TASK,'weigh_medicine_vial'):
+        elif name in (CONTAINER_TASK,COMPOSED_TASK,'weigh_medicine_vial'):
             quotas=[{'scene_id':s,'successes':quota_override or 1} for s in scene_ids]
         else:
             quotas=[{'scene_id':s,'successes':quota_override or
@@ -216,7 +246,11 @@ def main():
         queries=list(dict.fromkeys(query.strip()[:512] for query in queries if query.strip()))[:8]
         if not queries:
             queries=[next(iter(scenes.values()))[1]['official_instruction']]
-        retrieved=container_asset_receipt or retrieval(api,queries,[spec for _,spec in scenes.values()])
+        specs = [spec for _,spec in scenes.values()]
+        if composition is not None:
+            retrieved = resolved_composition_assets(composition, specs)
+        else:
+            retrieved = container_asset_receipt or retrieval(api, queries, specs)
         job['asset_retrieval'][name]=retrieved
         (output/'job.json').write_text(json.dumps(job,ensure_ascii=False,indent=2))
         for scene_id,(scene,spec) in scenes.items():

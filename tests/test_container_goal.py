@@ -46,6 +46,42 @@ class ContainerGoalTest(unittest.TestCase):
         np.testing.assert_allclose(supplied.grasp_pose[:, 2, 2], [-1., -1.])
         np.testing.assert_allclose(supplied.grasp_pose[:, 2, 3], [.756, .756])
 
+    def test_high_initial_lift_requires_stable_hold_and_tracked_followup(self):
+        native = SimpleNamespace(GraspConfig=SimpleNamespace, MoveConfig=SimpleNamespace,
+                                 PlaceConfig=SimpleNamespace, FollowTrajectoryConfig=SimpleNamespace)
+        source = Path(__file__).resolve().parents[1] / "collection_programs.py"
+        with (patch.dict(sys.modules, {"client.llm_gen.robot_api": native}), patch("signal.signal"),
+              patch("signal.SIGUSR1", 10, create=True)):
+            pick = runpy.run_path(str(source))["pick"]
+        for settling_slip in (0., .004):
+            with self.subTest(settling_slip=settling_slip):
+                hand = np.eye(4)
+                obj = np.zeros(3)
+                robot = Mock()
+                robot.interactions = {}
+                robot.scene_info = {"task_template":"compose_tabletop","layout":{"tool":{
+                    "usd":"tool","entity_local_bbox":{"min":[-.04,-.01,-.01],"max":[.04,.01,.01]}}}}
+                robot.get_object_pose.side_effect = lambda name: (obj.copy(), [1,0,0,0])
+                robot.get_ee_pose.side_effect = lambda arm: hand.copy()
+                robot.get_object_prim_path.return_value = "/tool/entity"
+                robot.client.command_any.return_value = {"planner_attachments":{"attached_object":["/tool/entity"]}}
+                def native_pick(*args, **kwargs):
+                    obj[2] = hand[2,3] = .0307
+                    return True
+                def settle(ticks):
+                    obj[0] += settling_slip
+                def lift(goal, held):
+                    obj[:] = goal[:3,3]
+                    hand[:] = goal @ np.linalg.inv(held)
+                robot.pick_actor.side_effect = native_pick
+                robot.client.run_step.side_effect = settle
+                follow = Mock(side_effect=lift)
+                with (TemporaryDirectory() as directory, patch.dict("os.environ", {"GENIE_EPISODE_EVIDENCE":directory}),
+                      patch("builtins.print")):
+                    passed = pick(robot,"tool","right",lift_probe_distance_m=.02,
+                                  lift_from_measured_grasp=True,lift_recovery=follow)
+                self.assertEqual((passed, follow.call_count), (settling_slip==0., int(settling_slip==0.)))
+
     def test_unregistered_goal_enters_the_normal_prepare_and_execute_pipeline(self):
         item, container = "优盘", "包装盒"
         user = f"在桌面上把{item}放进{container}，采一条轨迹"

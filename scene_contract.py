@@ -81,12 +81,12 @@ def content_id(value):
     return hashlib.sha256(json.dumps(value, sort_keys=True, ensure_ascii=False,
                                      separators=(",", ":"), allow_nan=False).encode()).hexdigest()
 
-def choose_replacement(reserves, trials, scene_id):
+def choose_replacement(reserves, trials, scene_id, *, flexible_production=False):
     history = [row.get("scene_failure_signature") for row in trials if row["scene"] == scene_id]
     if not history or not reserves:
         return None
     latest = history[-1]
-    if latest and (latest == "initial_support_or_stability" or history[-2:] == [latest, latest]):
+    if latest and (flexible_production or latest == "initial_support_or_stability" or history[-2:] == [latest, latest]):
         return reserves[0], latest
     return None
 

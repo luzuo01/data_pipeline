@@ -17,6 +17,7 @@
   "validation_status": "left_arm_shape_scene0_physics_and_structured_plan_verified; other_task_scene_contracts_pending",
   "calibration": "configs/robot-calibration.json",
   "planner": "curobo_cuda",
+  "gripper_collision_usd": "robot/G2_crsB_90d/robot_full_body_collision.usda",
   "tcp": {
     "frame": "gripper_{side}_center_link",
     "wrist_offset_m": 0.185,

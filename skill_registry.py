@@ -72,7 +72,11 @@ def validate_plan(plan,spec,adapter,*,held=None,achieved=()):
     if any(not isinstance(step,dict) or set(step)!={'id','skill','parameters'} or
            not isinstance(step['skill'],str) for step in steps):
         raise ValueError('Invalid step fields')
-    unregistered=list(dict.fromkeys(step['skill'] for step in steps if step['skill'] not in SKILLS))
+    composed = spec.get('composed_skills',{})
+    if set(composed)&SKILLS.keys():
+        raise ValueError('An interaction skill cannot override a native skill')
+    registry = {**SKILLS, **composed}
+    unregistered=list(dict.fromkeys(step['skill'] for step in steps if step['skill'] not in registry))
     if unregistered:
         from skill_capabilities import discover_skills
         gaps=discover_skills(unregistered,adapter)
@@ -90,7 +94,7 @@ def validate_plan(plan,spec,adapter,*,held=None,achieved=()):
     for step in steps:
         if not isinstance(step['id'],str) or step['id'] in seen:raise ValueError('Duplicate step ID')
         seen.add(step['id']);skill=step['skill'];params=step['parameters']
-        contract=SKILLS[skill];adapter.require(contract['requires'])
+        contract=registry[skill];adapter.require(contract['requires'])
         if not isinstance(params,dict) or set(params)!=set(contract['parameters']):raise ValueError('Skill parameter mismatch: '+skill)
         for field in ['object','reference']:
             if field in params and params[field] not in known:raise UnsupportedRequest('Unknown object binding',missing_assets=[params[field]])
@@ -110,6 +114,9 @@ def validate_plan(plan,spec,adapter,*,held=None,achieved=()):
             if params['mode']=='open' and 'released:medicine_vial' in facts:
                 raise ValueError('Keep the vial on the pan and only finish the remaining weighing operations')
             facts.add('door:'+params['mode'])
+        elif skill in composed:
+            if role in holding:
+                raise ValueError('A fixture operation requires an empty arm')
         elif skill=='grasp':
             if weighing and 'door:open' not in facts:raise ValueError('Open the balance before grasping the medicine vial')
             if weighing and 'released:medicine_vial' in facts:

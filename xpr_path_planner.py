@@ -65,7 +65,7 @@ def resample(path, physics_hz):
     return np.concatenate(pieces)
 
 
-def plan(controller, phases, *, forecast=False):
+def plan(controller, phases, *, forecast=False, retry_local_seed=False):
     from server.motion_generator import motion_gen_reacher as native
 
     ui = controller.ui_builder
@@ -166,59 +166,65 @@ def plan(controller, phases, *, forecast=False):
                     parent = np.arange(batch) % len(frontier)
                     previous = np.array([frontier[i][0] for i in parent])
                     seed = native.JointState.from_position(tensor(previous), joint_names=names)
-                    result = ik.solve_pose(goal, current_state=seed, return_seeds=10)
-                    joints = result.solution.detach().cpu().numpy().reshape(batch, -1, len(names))
-                    raw = result.success.detach().cpu().numpy().reshape(joints.shape[:2]).astype(bool)
-                    if fixed_passive:
-                        # The right TCP depends only on the shared torso and
-                        # right joints. Recheck collision with the actual
-                        # stationary left joints instead of using IK's other arm.
-                        joints[..., left] = initial[left]
-                    crs = coupled_mask(joints, names)
-                    dist = np.abs(joints-previous[:,None,:])
-                    continuous = np.max(dist, axis=2) <= .27 if index or not phase.get("free_entry") else True
-                    stationary = np.max(np.abs(joints[...,left]-initial[left]), axis=2) <= .04 if left else True
-                    valid = raw & crs & continuous & stationary
-                    if not valid.any():
-                        return {"success": False, "phase": phase["name"], "waypoint": index,
-                                "ik": int(raw.sum()), "crs": int((raw & crs).sum()),
-                                "continuous": int((raw & crs & continuous).sum()),
-                                "stationary": int((raw & crs & stationary).sum())}
-                    wrist = (np.abs(joints[..., names.index("idx66_arm_r_joint6")]) +
-                             np.abs(joints[..., names.index("idx67_arm_r_joint7")]))
-                    score = (dist.sum(axis=2) + .20*np.maximum(wrist-1.58, 0.)
-                             + np.array([frontier[i][1] for i in parent])[:,None])
-                    if left:
-                        score += 4. * np.abs(joints[...,left]-initial[left]).sum(axis=2)
-                    score[~valid] = np.inf
+                    options = {"current_state": seed, "return_seeds": 10}
                     advanced = []
-                    for flat in np.argsort(score, axis=None):
-                        row, col = np.unravel_index(flat, score.shape)
-                        if not np.isfinite(score[row,col]):
-                            break
-                        q = joints[row,col].copy()
-                        if any(np.max(np.abs(q-other[0])) < .065 for other in advanced):
-                            continue
+                    for local_seed in ((False, True) if retry_local_seed else (False,)):
+                        if local_seed:
+                            from project_runtime_hooks import solve_from_local_joint_seed
+
+                            result = solve_from_local_joint_seed(ik, ik.solve_pose, (goal,), options)
+                        else:
+                            result = ik.solve_pose(goal, **options)
+                        joints = result.solution.detach().cpu().numpy().reshape(batch, -1, len(names))
+                        raw = result.success.detach().cpu().numpy().reshape(joints.shape[:2]).astype(bool)
                         if fixed_passive:
-                            delta = np.max(np.abs(q-previous[row]))
-                            steps = max(2, int(np.ceil(delta / .025)))
-                            edge = np.linspace(previous[row], q, steps+1)
-                            if not bool(sampler.check_samples_feasibility(tensor(edge)).all().item()):
+                            # Verify collision with the measured passive arm, which will stay fixed during replay.
+                            joints[..., left] = initial[left]
+                        crs = coupled_mask(joints, names)
+                        dist = np.abs(joints-previous[:,None,:])
+                        continuous = np.max(dist, axis=2) <= .27 if index or not phase.get("free_entry") else True
+                        stationary = np.max(np.abs(joints[...,left]-initial[left]), axis=2) <= .04 if left else True
+                        valid = raw & crs & continuous & stationary
+                        if not valid.any():
+                            continue
+                        wrist = (np.abs(joints[..., names.index("idx66_arm_r_joint6")]) +
+                                 np.abs(joints[..., names.index("idx67_arm_r_joint7")]))
+                        score = (dist.sum(axis=2) + .20*np.maximum(wrist-1.58, 0.)
+                                 + np.array([frontier[i][1] for i in parent])[:,None])
+                        if left:
+                            score += 4. * np.abs(joints[...,left]-initial[left]).sum(axis=2)
+                        score[~valid] = np.inf
+                        for flat in np.argsort(score, axis=None):
+                            row, col = np.unravel_index(flat, score.shape)
+                            if not np.isfinite(score[row,col]):
+                                break
+                            q = joints[row,col].copy()
+                            if any(np.max(np.abs(q-other[0])) < .065 for other in advanced):
                                 continue
-                        advanced.append((q, float(score[row,col]), [*frontier[parent[row]][2], q]))
-                        if len(advanced) == BEAM_WIDTH:
+                            if fixed_passive:
+                                delta = np.max(np.abs(q-previous[row]))
+                                steps = max(2, int(np.ceil(delta / .025)))
+                                edge = np.linspace(previous[row], q, steps+1)
+                                if not bool(sampler.check_samples_feasibility(tensor(edge)).all().item()):
+                                    continue
+                            advanced.append((q, float(score[row,col]), [*frontier[parent[row]][2], q]))
+                            if len(advanced) == BEAM_WIDTH:
+                                break
+                        if advanced:
                             break
                     if not advanced:
                         diagnostics = {}
-                        if fixed_passive:
+                        if fixed_passive and valid.any():
                             diagnostics["current_feasible"] = bool(
                                 sampler.check_samples_feasibility(tensor(start[None])).all().item())
                             diagnostics["projected_endpoints_feasible"] = int(
                                 sampler.check_samples_feasibility(tensor(joints[valid])).sum().item())
+                            diagnostics["reason"] = "collision_with_fixed_passive_arm"
                         return {"success": False, "phase": phase["name"], "waypoint": index,
                                 "ik": int(raw.sum()), "crs": int((raw & crs).sum()),
                                 "continuous": int((raw & crs & continuous).sum()),
-                                "stationary": 0, "reason": "collision_with_fixed_passive_arm", **diagnostics}
+                                "stationary": int((raw & crs & stationary).sum()) if not diagnostics else 0,
+                                **diagnostics}
                     frontier = advanced
         finally:
             motion.planner.ik_solver.update_tool_pose_criteria(
@@ -247,7 +253,7 @@ def dispatch(controller, config):
     if config.get("cache_carry") and carry and phase["name"] in carry["phases"]:
         if execute_cached_carry(controller, config, carry):
             return
-    checked = plan(controller, config["phases"])
+    checked = plan(controller, config["phases"], retry_local_seed=config.get("command")=="ProjectCheckedTabletopPath")
     if not checked["success"]:
         controller.data_to_send = checked
         return

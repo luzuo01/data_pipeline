@@ -1,0 +1,14 @@
+{
+  "asset_id": "chemlab_ohaus_px224e",
+  "instance": "balance",
+  "usd": "objects/chemlab/chemlab_ohaus_px224e/Aligned.usda",
+  "aliases": ["PX224/E", "PX224E", "OHAUS"],
+  "initial_xy_m": [-0.195, 0.06],
+  "stationary_parts": ["entity/door_left"],
+  "side_placement": {
+    "front_offset_m": 0.23,
+    "edge_clearance_m": 0.028,
+    "region_width_m": 0.13,
+    "region_half_depth_m": 0.06
+  }
+}

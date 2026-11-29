@@ -22,21 +22,23 @@ class PlatformTests(unittest.TestCase):
         self.web = create_app(self.root, self.registry)
         self.jobs = Jobs(self.root)
 
-    def call(self, method, path, payload=None, key=None):
+    def call(self, method, path, payload=None, key=None, app=None):
         data = json.dumps(payload).encode()
-        env = {"REQUEST_METHOD": method, "PATH_INFO": path, "CONTENT_TYPE": "application/json",
+        env = {"REQUEST_METHOD": method, "PATH_INFO": path, "HTTP_HOST": "localhost", "CONTENT_TYPE": "application/json",
                "CONTENT_LENGTH": str(len(data)), "wsgi.input": BytesIO(data)}
         if key:
             env["HTTP_IDEMPOTENCY_KEY"] = key
         response = []
-        body = b"".join(self.web(env, lambda status, headers: response.append((status, headers))))
+        body = b"".join((app or self.web)(env, lambda status, headers: response.append((status, headers))))
         return int(response[0][0][:3]), json.loads(body), dict(response[0][1])
 
     def test_discovery_and_unsupported_do_not_schedule(self):
         schema_code, schema, _ = self.call("GET", "/v1/openapi.json")
         self.assertEqual(schema_code, 200)
         self.assertEqual(set(schema["paths"]), {"/v1/openapi.json", "/v1/capabilities", "/v1/jobs",
-                                               "/v1/jobs/{id}", "/v1/extensions/{operation}"})
+                                               "/v1/jobs/{id}", "/v1/extensions/{operation}",
+                                               *("/v1/production/"+name for name in ("catalog","inspect","assets","adopt","skills",
+                                                 "preview","trials","trials/{id}","trials/intervention"))})
         code, data, _ = self.call("GET", "/v1/capabilities")
         self.assertEqual(code, 200)
         self.assertEqual(data["dataset_format"], DATASET_FORMAT)
@@ -132,6 +134,15 @@ class PlatformTests(unittest.TestCase):
         with self.jobs.worker():
             self.jobs.run_next(self.registry)
         self.assertEqual(self.call("GET", headers["Location"])[1]["result"], {"validation_ref": "validated/sceneA"})
+
+    def test_workbench_serves_submitted_job_status_url(self):
+        from trajectory_studio.server import create_studio
+        studio = create_studio(self.web, self.jobs, lambda: True, self.root, {}, {}, None)
+        code, receipt, headers = self.call("POST", "/v1/jobs", {"instruction": "example"}, app=studio)
+        self.assertEqual(code, 202)
+        self.assertEqual(headers["Location"], receipt["status_url"])
+        code, job, _ = self.call("GET", receipt["status_url"], app=studio)
+        self.assertEqual((code, job["state"]), (200, "queued"))
 
     def test_interrupted_job_keeps_reference_and_is_not_replayed(self):
         _, body, headers = self.call("POST", "/v1/jobs", {"instruction": "example"})

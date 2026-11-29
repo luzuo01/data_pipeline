@@ -1,5 +1,8 @@
 """Use upstream collection lifecycle with project GPU wrapper and run directory."""
 from pathlib import Path
+import faulthandler
+import signal
+faulthandler.register(signal.SIGUSR2, all_threads=True)
 import json,os,runpy,sys,threading,time
 import random,numpy as np
 seed=int(os.environ.get('GENIE_EPISODE_SEED','20261120'));random.seed(seed);np.random.seed(seed)

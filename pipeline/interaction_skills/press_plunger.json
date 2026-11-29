@@ -1,0 +1,11 @@
+{
+  "id": "press_plunger",
+  "description": "Press and release the spring-loaded mechanical plunger of a tool seated in a fixture",
+  "part_kind": "prismatic_button",
+  "binding_fields": ["prim", "joint", "axis", "face_m", "travel_m"],
+  "requires": ["curobo", "angular_parallel_gripper"],
+  "parameters": ["object", "role", "part", "operation"],
+  "precondition": "The object is stationary in the fixture and the arm is empty",
+  "success": "Measured actuator exceeds the minimum stroke and returns to its initial position",
+  "failures": ["PLUNGER_UNREACHABLE", "FIXTURE_DISPLACED_DURING_APPROACH", "PLUNGER_TRAVEL_NOT_REACHED", "PLUNGER_NOT_RESET"]
+}

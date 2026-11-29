@@ -32,6 +32,17 @@ class StructuredPlanner:
         if self.tokens>=self.max_total_tokens:raise PlannerBudgetExceeded('token_budget')
         if self.planning_elapsed_s>900:raise PlannerBudgetExceeded('cumulative_api_wall_time')
         self.calls+=1
+        if self.spec['template']=='compose_tabletop':
+            from task_plugins import load
+            plan={'version':1,'robot_id':self.adapter.robot_id,'task_id':self.spec['task_id'],
+                  'scene_id':self.spec['scene_id'],'role_bindings':self.spec['role_bindings'],
+                  'steps':load('compose_tabletop').remaining_steps(self.spec,state['achieved'])}
+            validate_plan(plan,self.spec,self.adapter,held=state['holding_by_role'],achieved=state['achieved'])
+            digest=hashlib.sha256(json.dumps(plan,sort_keys=True).encode()).hexdigest()
+            archive={'instruction':self.instruction,'plan':plan,'raw_response':json.dumps(plan),'plan_sha256':digest,
+                     'validated':True,'planner':'registered_composed_operations','measured_state':state}
+            (self.folder/f'llm-plan-{self.calls}.json').write_text(json.dumps(archive,indent=2))
+            return plan,digest
         reference={
             'weigh_medicine_vial':'Use operator for every operation. Start with slide_balance_door for object balance, mode open. Grasp medicine_vial with grasp_profile medicine_vial, move_held to balance_pan, release gently, retreat empty hand, slide_balance_door for balance in close mode, then verify_task. Make no other motions or verification calls. During recovery, resume after the last achieved operation; if the door is already open, there is no need to open it again.',
             'insert_building_block':'Grasp the workpiece, move through geometry targets shape_approach, shape_entry_high, shape_entry, align_precision at shape_entry, release gently, retreat empty hand, wait for stability, verify_task. A precise pose alone is not insertion success.',

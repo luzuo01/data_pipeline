@@ -1,0 +1,5 @@
+{
+  "task_id": "compose_tabletop",
+  "description": "Compose registered tabletop placement and tool-operation skills from an observed goal",
+  "dynamic": true
+}

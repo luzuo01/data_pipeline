@@ -284,7 +284,7 @@ def launch(args):
  if dynamic and args.task=='probe_rotate_held_about_tool':
   profile=json.loads((dynamic/'scene_info.json').read_bytes())['project_rotation_probe']
   if profile.get('completion')=='pack_phone':files.append('rotation_reuse.py')
- if args.task=='weigh_medicine_vial' and not strict_frozen:
+ if args.task in ('weigh_medicine_vial','compose_tabletop') and not strict_frozen:
   files.extend(name for name in ('balance_skills.py','xpr_path_planner.py')
                if not frozen or (frozen/'source'/name).is_file())
  for f in files:
@@ -299,6 +299,15 @@ def launch(args):
   shutil.copy2(plugin,source/filename)
   shutil.copy2(ROOT/'task_plugins.py',source/'task_plugins.py')
   files.extend([filename,'task_plugins.py'])
+ if args.task=='compose_tabletop' and not strict_frozen:
+  from composed_skills import REGISTRY_FILE, catalog, filename, source_file as action_source
+  configured=catalog()
+  shutil.copy2(ROOT/'composed_skills.py',source/'composed_skills.py')
+  (source/REGISTRY_FILE).write_text(json.dumps(configured,sort_keys=True,indent=2))
+  files.extend(['composed_skills.py',REGISTRY_FILE])
+  for name in configured:
+   shutil.copy2(action_source(name).with_suffix('.py'),source/filename(name))
+   files.append(filename(name))
  if frozen:
   profile=json.loads((frozen/'source/execution-profile.json').read_text())
   if profile!=slot_profile:raise ValueError('Execution environment differs from frozen recipe')
@@ -357,6 +366,7 @@ modules.extend(name for name in ['scene_contract','skill_recovery','goal_composi
 modules.extend(['skill_registry','task_geometry','qwen_backend','structured_planner','skill_executor','collection_programs'])
 if (source/'rotation_reuse.py').is_file():modules.append('rotation_reuse')
 if (source/'task_plugins.py').is_file():modules.insert(2,'task_plugins')
+if (source/'composed_skills.py').is_file():modules.insert(2,'composed_skills')
 if (source/'balance_skills.py').is_file():modules.insert(modules.index('skill_executor'),'balance_skills')
 for name in modules:
     spec=importlib.util.spec_from_file_location(name,source/(name+'.py'))
@@ -405,8 +415,12 @@ execute_task=task_module.execute_task
  if scene_manifest:values['GENIE_GUARD_LOCAL_JOINT_BRANCH']='1'
  left_block=(args.task=='insert_building_block' and
              scene['official_instruction']['gripper']['1']['side']=='left')
+ composition=scene.get('project_composed_goal',{})
+ placement=composition.get('goal',{}).get('placement')
+ checked_composition_pick=bool(placement=='on_fixture' or (placement and
+                               composition.get('assets',{}).get('workpiece',{}).get('parts')))
  strict_wrist=bool(scene_manifest and args.robot_id=='g2crsb90d' and
-                   (args.task=='put_the_cap_on_the_pen_new' or left_block))
+                   (args.task=='put_the_cap_on_the_pen_new' or left_block or checked_composition_pick))
  if strict_wrist:values['GENIE_ENFORCE_G2_COUPLED_WRIST']='1'
  if private_recording:
   for directory in ('home','cache'):(isolation/directory).mkdir()
@@ -417,7 +431,8 @@ execute_task=task_module.execute_task
   values.update(XDG_CONFIG_HOME=str(isolation/'config'),TMPDIR=str(isolation/'tmp'),
                 CUDA_CACHE_PATH=str(isolation/'cuda'),ROS_LOG_DIR=str(isolation/'ros-logs'),
                 PYTHONDONTWRITEBYTECODE='1',MALLOC_ARENA_MAX='2',OPENBLAS_NUM_THREADS='1',OMP_NUM_THREADS='2')
- if args.task=='weigh_medicine_vial' and os.environ.get('GENIE_BALANCE_FAST_WARMUP')=='1':values['GENIE_BALANCE_FAST_WARMUP']='1'
+ if args.task in ('weigh_medicine_vial','compose_tabletop') and os.environ.get('GENIE_BALANCE_FAST_WARMUP')=='1':values['GENIE_BALANCE_FAST_WARMUP']='1'
+ if args.task=='compose_tabletop':values['GENIE_COMPOSED_TABLETOP']='1'
  for k,v in values.items():command+=['-e',f'{k}={v}']
  command+=['--entrypoint','/isaac-sim/python.sh',image_id,str(source/'run_collection_task.py'),'--task',task,'--scene',args.scene,'--run-times','1','--server-start-timeout','600','--render','--episode-timeout',str(EPISODE_TIMEOUT_S),
            '--task-result-timeout',str(RECORDING_RESULT_TIMEOUT_S),'--report-dir',str(out)]

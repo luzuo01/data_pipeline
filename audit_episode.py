@@ -248,6 +248,8 @@ def audit(run):
     picks=[e for e in events if e['phase']=='pick_result']
     successful_picks={e['object'] for e in picks if e.get('api_success') is True and e.get('lift_m',0)>.055}
     scene=json.loads(task_scene.read_text());target=scene['official_instruction'].get('target') or {}
+    operation_only=(task_name=='compose_tabletop' and
+                    scene.get('project_composed_goal',{}).get('goal',{}).get('placement','grasp') is None)
     required_picks={'insert_building_block':{target.get('id1')},
         'phone_packaging':{'benchmark_phone_000','benchmark_packaging_box_000','benchmark_packaging_box_002'},
         'put_the_cap_on_the_pen_new':{target.get('id1'),target.get('id2')},
@@ -256,7 +258,8 @@ def audit(run):
     if plugin:
         spec_path=run/'evidence/task-spec.json'
         if spec_path.is_file():required_picks=set(json.loads(spec_path.read_bytes())['manipulated_objects'])
-    checks['physical_lift_evidence']=bool(required_picks) and required_picks<=successful_picks
+    if not operation_only:
+        checks['physical_lift_evidence']=bool(required_picks) and required_picks<=successful_picks
     if task_name=='insert_building_block':
         entries=[e for e in events if e['phase']=='star_precise_entry_gate']
         finals=[e for e in events if e['phase']=='star_final_gate']
@@ -289,6 +292,8 @@ def audit(run):
     elif task_name=='weigh_medicine_vial':
         finals=[e for e in events if e['phase']=='balance_verdict']
         checks['task_physical_gates']=required_picks<=successful_picks and bool(finals and finals[-1].get('passed') is True)
+    elif operation_only:
+        checks['task_physical_gates']=bool(plugin and not required_picks and not picks)
     else:checks['task_physical_gates']=plugin and checks['physical_lift_evidence']
     if checks['task_success']:
         from audit_task_geometry import audit as audit_geometry
@@ -302,7 +307,11 @@ def audit(run):
     fk=run/'snapshot-fk-validation.json'
     checks['measured_robot_matches_urdf']=fk.exists() and json.loads(fk.read_text()).get('passed') is True
     attachments=run/'evidence/planner-attachment-events.jsonl'
-    checks['held_collision_geometry_saved']=attachments.exists() and all(json.loads(line).get('success') is True for line in attachments.read_text().splitlines())
+    if operation_only:
+        checks['empty_gripper_for_fixture_operation']=not attachments.exists() or not any(
+            json.loads(line).get('success') is True for line in attachments.read_text().splitlines())
+    else:
+        checks['held_collision_geometry_saved']=attachments.exists() and all(json.loads(line).get('success') is True for line in attachments.read_text().splitlines())
     videos={}
     for name,camera in info.get('camera_info',{}).items():
         video=raw/'observations/videos'/camera['output']['video']

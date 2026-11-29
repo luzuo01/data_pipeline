@@ -50,23 +50,35 @@ def requested_containment_total(instruction):
 
 def result_for(job_path):
     result=json.loads(job_path.read_text(encoding='utf-8'))
-    return {'job_id':result['job_id'],'job_path':str(job_path),'status':result['status'],
+    from production_report import report
+    return {**({'production_report':report(result)} if 'production' in result else {}),
+            'job_id':result['job_id'],'job_path':str(job_path),'status':result['status'],
             'dataset':result.get('dataset'),'dataset_failure':result.get('dataset_failure'),
             'partial_dataset':result.get('partial_dataset'),
             'success_counts':result.get('success_counts',{}),'scene_preflight':result.get('scene_preflight'),
             'raw_trajectory_path':result.get('raw_trajectory_path'),
-            'trajectory_outcome':result.get('trajectory_outcome')}
+            'trajectory_outcome':result.get('trajectory_outcome'),
+            **{key:result[key] for key in ('qualification_jobs','composed_skill_certificates','qualification_error') if key in result}}
 
 def resume(job_id, *, execute=True):
     from scene_contract import require_id
     job_path=ROOT/'jobs'/require_id(job_id)/'job.json'
     job=json.loads(job_path.read_bytes())
+    if 'production' in job and execute and job['status'] != 'complete':
+        from production_trial import release
+        if job['production']['platform_release'] != release():
+            from production_catalog import gap
+            raise gap('ORDER_RELEASE_CHANGED','恢复采集需要原冻结平台版本')
     if job.get('job_type')=='skill_onboarding':
         from skill_onboarding import resume as resume_skill
         return resume_skill(job_id,execute=execute)
     if not job.get('automatic_admission') or job.get('job_id')!=job_id:
         raise ValueError('Job is not eligible for automatic restart')
     if execute and job['status'] not in ('complete','stopped_by_user'):
+        if job.get('original_request_file') and ('production' in job or any(
+                task['task_id'].endswith('_compose_tabletop') for task in job.get('plan',{}).get('tasks',[]))):
+            from composed_qualification import ensure
+            ensure(job_path)
         subprocess.run([str(ROOT/'.venv/bin/python'),str(ROOT/'batch_collect.py'),'--job',str(job_path),
                         '--wait-for-worker'],check=True)
     return result_for(job_path)
@@ -132,8 +144,9 @@ def resolve_intent(api,instruction,catalog,robot,explicit,quota):
                              missing_capabilities=['supported_scene_layout_constraints'])
 
 def submit(instruction,*,robot_id='g2crsb90d',task_ids=None,scenes=SCENES,execute=False,on_prepared=None,
-           scene_options=None,successes_per_scene=None,trajectory_options=None,skill_goal=None,dataset_format=None):
+           scene_options=None,successes_per_scene=None,trajectory_options=None,skill_goal=None,dataset_format=None,production=None):
     from container_goal import TASK_ID as CONTAINER_TASK
+    from composed_goal import TASK_ID as COMPOSED_TASK, asset_profiles, resolve as resolve_composed
     from trajectory_diversity import resolve_trajectory_request
 
     if dataset_format is not None and dataset_format != DATASET_FORMAT:
@@ -163,13 +176,20 @@ def submit(instruction,*,robot_id='g2crsb90d',task_ids=None,scenes=SCENES,execut
         official=ROOT/'official-task-scenes'/item['task_id']
         candidates={path.parent.name for path in official.glob('*/scene.usda') if path.parent.name.isdecimal()}
         item['existing_scene_candidates']=sorted(set(SCENES) | candidates)
+    if production is not None:
+        scene_options = production['scene_request']
+        trajectory_options = production['trajectory_request']
+        successes_per_scene = production['successes_per_scene']
     if scene_options is not None:
         scene_options=scene_request(scene_options)
     requested_scene_options=scene_options
     scene_count=requested_distinct_scene_count(instruction)
     explicit_trajectory=resolve_trajectory_request(trajectory_options,instruction=instruction,
                                                    distinct_scene_count=scene_count)
-    if explicit_trajectory.get('duplicate_policy')=='replay':
+    if production is not None:
+        plan = {'robot':robot_id,'tasks':[{'task_id':COMPOSED_TASK,'goal':production['goal']}]}
+        proposed, intent_receipts = None, []
+    elif explicit_trajectory.get('duplicate_policy')=='replay':
         from collection_control import STORAGE
         from trajectory_replay import reference_task
         name=reference_task(explicit_trajectory['reference_run'],storage=STORAGE,
@@ -182,9 +202,26 @@ def submit(instruction,*,robot_id='g2crsb90d',task_ids=None,scenes=SCENES,execut
         api=QwenAPI()
         plan,proposed,intent_receipts=resolve_intent(api,instruction,catalog,adapter.describe(),
                                                     scene_options,successes_per_scene)
+        if not task_ids or task_ids == [COMPOSED_TASK]:
+            composed, receipt = resolve_composed(api,instruction,asset_profiles(ROOT/'GenieSimAssets'))
+            if receipt is not None:
+                intent_receipts.append(receipt)
+            if composed:
+                plan = {**{key:plan[key] for key in ('scene_request','successes_per_scene','trajectory_request') if key in plan},
+                        'robot':robot_id,'tasks':[{'task_id':COMPOSED_TASK,'goal':composed}]}
+                if total := requested_containment_total(instruction):
+                    plan['trajectory_request']={**plan.get('trajectory_request',{}),'total_episodes':total}
+                if not scene_options and not proposed:
+                    request = {'mode':'compose_from_library','scene_count':scene_count or 1,'variation':['layout']}
+                    proposed = scene_request(request)
+                    plan['scene_request'] = proposed
+            elif task_ids == [COMPOSED_TASK]:
+                raise UnsupportedRequest('Instruction does not bind to a registered tabletop composition',
+                                         missing_skills=['supported_tabletop_goal'])
         explicit_container = task_ids == [CONTAINER_TASK]
         weighing = any(entry.get('task_id')==BALANCE_TASK for entry in plan.get('tasks',[]))
-        probe_container = not task_ids and not weighing and (plan.get('status')=='unsupported' or len(plan.get('tasks', []))==1)
+        composing = any(entry.get('task_id')==COMPOSED_TASK for entry in plan.get('tasks',[]))
+        probe_container = not task_ids and not weighing and not composing and (plan.get('status')=='unsupported' or len(plan.get('tasks', []))==1)
         if explicit_container or probe_container:
             from container_goal import matches_phone_packaging, resolve_goal, skill_requirements
             candidate, receipt = resolve_goal(api, instruction, adapter, scene_options, successes_per_scene)
@@ -308,14 +345,20 @@ def submit(instruction,*,robot_id='g2crsb90d',task_ids=None,scenes=SCENES,execut
             raise error
         raise RuntimeError('Skill-plan preparation failed; diagnostic log: '+str(failure_log))
     receipt=json.loads(result.stdout.splitlines()[-1]);job_path=Path(receipt['path']);job=json.loads(job_path.read_text())
+    if production is not None:
+        job['production'] = production
     job.update(original_request_file=str(request),intent_receipt=intent_receipts[-1] if intent_receipts else None,
                intent_receipts=intent_receipts,preflight_only=not execute)
     if dataset_format is not None:
         job['dataset_format']=dataset_format
     job_path.write_text(json.dumps(job,ensure_ascii=False,indent=2))
     if on_prepared is not None:on_prepared(job['job_id'])
-    if execute:subprocess.run([str(ROOT/'.venv/bin/python'),str(ROOT/'batch_collect.py'),'--job',str(job_path),
-                               '--wait-for-worker'],check=True)
+    if execute:
+        if production is not None or COMPOSED_TASK in goals and goals[COMPOSED_TASK].get('operations'):
+            from composed_qualification import ensure
+            ensure(job_path)
+        subprocess.run([str(ROOT/'.venv/bin/python'),str(ROOT/'batch_collect.py'),'--job',str(job_path),
+                        '--wait-for-worker'],check=True)
     return result_for(job_path)
 
 def main():

@@ -431,8 +431,7 @@ def install():
         marker=prim.GetAttribute('chemlab:plannerCollider')
         return prim.HasAPI(UsdPhysics.CollisionAPI) or bool(marker and marker.Get())
 
-    def author_balance_proxies(stage):
-        roots=[balance_path,'/World/Table','/World/Objects/medicine_vial/entity']
+    def author_primitive_proxies(stage, roots):
         for path in roots:
             root=stage.GetPrimAtPath(path)
             if not root:continue
@@ -446,7 +445,7 @@ def install():
                     xy=[(-half,-half),(half,-half),(half,half),(-half,half)]
                 elif collider.IsA(UsdGeom.Cylinder):
                     cylinder=UsdGeom.Cylinder(collider)
-                    if cylinder.GetAxisAttr().Get()!='Z':raise ValueError('Balance proxy cylinders must be Z-up')
+                    if cylinder.GetAxisAttr().Get()!='Z':raise ValueError('Primitive proxy cylinders must be Z-up')
                     half=cylinder.GetHeightAttr().Get()/2
                     radius=cylinder.GetRadiusAttr().Get()/np.cos(np.pi/16.)
                     xy=[(radius*np.cos(a),radius*np.sin(a)) for a in np.arange(16)*np.pi/8.]
@@ -466,7 +465,10 @@ def install():
     original_extract=CuroboMotion._extract_cached_obstacles
     def extract_physical_world(self,*args,**kwargs):
         stage=omni.usd.get_context().get_stage()
-        if balance_scene(stage):author_balance_proxies(stage)
+        roots=['/World/Table']
+        if balance_scene(stage):
+            roots.extend([balance_path,'/World/Objects/medicine_vial/entity'])
+        author_primitive_proxies(stage,roots)
         result=original_extract(self,*args,**kwargs)
         # The phone scene contains a 100 m photographic HDR enclosure. It has
         # no PhysX CollisionAPI, but the USD mesh parser registers it as a solid
@@ -494,16 +496,29 @@ def install():
     CuroboMotion._extract_cached_obstacles=extract_physical_world
     original_motion_init=CuroboMotion.__init__
     def motion_init(self,*args,**kwargs):
-        if os.environ.get('GENIE_BALANCE_FAST_WARMUP')=='1':
-            from server.motion_generator.motion_gen_reacher import BatchMotionPlanner
-            warmup=BatchMotionPlanner.warmup
-            def pilot_warmup(planner,*unused,**options):
-                # Let cuRobo build its CUDA graphs on the first real motion.
-                return None
-            BatchMotionPlanner.warmup=pilot_warmup
-            try:original_motion_init(self,*args,**kwargs)
-            finally:BatchMotionPlanner.warmup=warmup
-        else:original_motion_init(self,*args,**kwargs)
+        from contextlib import ExitStack
+        from unittest.mock import patch
+        from server.motion_generator.motion_gen_reacher import MotionPlannerCfg
+
+        world = omni.usd.get_context().get_stage().GetPrimAtPath('/World/Objects')
+        object_meshes = sum(prim.IsA(UsdGeom.Mesh) and planner_collider(prim)
+                            for prim in Usd.PrimRange(world)) if world else 0
+        # Reserve space for scene obstacles and for refreshing a released object.
+        mesh_capacity = max(30, object_meshes + 16)
+        create_planner = MotionPlannerCfg.create
+
+        def create_with_capacity(*planner_args, **options):
+            capacity = options.get('collision_cache') or {}
+            options['collision_cache'] = dict(capacity, mesh=max(capacity.get('mesh', 0), mesh_capacity))
+            return create_planner(*planner_args, **options)
+
+        with ExitStack() as patches:
+            if mesh_capacity > 30:
+                patches.enter_context(patch.object(MotionPlannerCfg, 'create', create_with_capacity))
+            if os.environ.get('GENIE_BALANCE_FAST_WARMUP')=='1':
+                from server.motion_generator.motion_gen_reacher import BatchMotionPlanner
+                patches.enter_context(patch.object(BatchMotionPlanner, 'warmup', return_value=None))
+            original_motion_init(self,*args,**kwargs)
         self.max_attempts=int(os.environ.get('GENIE_PLANNER_MAX_ATTEMPTS','8'))
         self.plan_config.max_attempts=self.max_attempts
         self._reach_settle_max_delay_s=2.0
@@ -573,31 +588,37 @@ def install():
             rotation_error = float(Rotation.from_matrix(predicted[:3, :3].T @ measured[:3, :3]).magnitude())
             if position_error > .003 or rotation_error > .03:
                 raise ValueError(f'Transport clearance frame mismatch {position_error:.6f} m, {rotation_error:.6f} rad')
-            fixture_from_robot = request['fixture_from_robot']
+            fixture_from_robot = request.get('fixture_from_robot')
             paths = solution.position.reshape(-1, *solution.position.shape[-2:])
             mask = to_numpy(flags).reshape(-1).copy()
             if len(paths) != len(mask):
                 raise ValueError('Native transport candidate count mismatch')
-            clearances = []
+            clearances, payload_up = [], []
             for i in np.flatnonzero(mask):
                 joints = JointState.from_position(paths[i], joint_names=solution.joint_names).reorder(names)
-                poses = fixture_from_robot @ tool_poses(joints)
-                clearance = swept_payload_clearance(poses, request['payload_in_tool'],
-                                                     request['payload_bounds'], request['fixture_bounds'])
-                clearances.append(clearance)
-                mask[i] = clearance >= request['margin_m']
+                poses = tool_poses(joints)
+                if fixture_from_robot is not None:
+                    clearance = swept_payload_clearance(fixture_from_robot @ poses, request['payload_in_tool'],
+                                                         request['payload_bounds'], request['fixture_bounds'])
+                    clearances.append(clearance)
+                    mask[i] = clearance >= request['margin_m']
+                if 'min_payload_up_z' in request:
+                    carried = request['world_from_robot'] @ poses @ request['payload_in_tool']
+                    min_up = float(carried[:,2,2].min())
+                    payload_up.append(min_up)
+                    mask[i] &= np.isfinite(min_up) and min_up >= request['min_payload_up_z']
             flags.logical_and_(flags.new_tensor(mask.reshape(flags.shape)))
             with (journal_path.parent / 'held-transport-clearance.jsonl').open('a') as stream:
                 stream.write(json.dumps({
                     'sim_time': float(World.instance().current_time), 'arm': request['arm'],
                     'position_frame_error_m': position_error, 'rotation_frame_error_rad': rotation_error,
-                    'margin_m': request['margin_m'], 'clearances_m': clearances,
+                    'margin_m': request.get('margin_m'), 'clearances_m': clearances, 'payload_minimum_up_z':payload_up,
                     'accepted_candidates': int(mask.sum())}) + '\n')
             if not mask.any():
                 # The native failure path restores its temporary collision filters.
                 self.cmd_plan = None
                 self.cmd_idx = 0
-                raise ValueError('No native path keeps the held object clear of the registered fixture')
+                raise ValueError('No native path satisfies the registered payload transport constraints')
 
         def extract_guarded_paths(self, result):
             if result is None or result.js_solution is None:
@@ -739,11 +760,11 @@ def install():
                 plan_positions = to_numpy(plan.position)
                 witness = largest_arm_joint_step(plan.joint_names, plan_positions, names, measured)
                 stage = omni.usd.get_context().get_stage()
-                top_balance = bool(stage and stage.GetPrimAtPath(balance_path+'/door_top'))
+                weighing = bool(stage and balance_scene(stage))
                 # A valid Cartesian branch can still exceed the archived G2
                 # joint velocity limit within a single 120 Hz drive interval.
                 # Increase its duration before dispatch on the same joint path.
-                if top_balance and .040 < witness['step_rad'] <= MAX_LOCAL_ARM_JOINT_STEP_RAD:
+                if weighing and .040 < witness['step_rad'] <= MAX_LOCAL_ARM_JOINT_STEP_RAD:
                     retimed_factor = float(np.ceil(witness['step_rad']/.040))
                     self.cmd_plan = self._resample_cmd_plan(plan, retimed_factor)
                     plan_positions = to_numpy(self.cmd_plan.position)
@@ -808,7 +829,10 @@ def install():
                 tcp[:3,3]=to_numpy(position)
                 tcp[:3,:3]=Rotation.from_quat(to_numpy(quaternion)[[1,2,3,0]]).as_matrix()
                 poses['tcp']=tcp.tolist()
-            self._project_track_file.write(json.dumps({'sim_time':float(self.ui_builder.my_world.current_time),'poses':poses})+'\n')
+            sample = {'sim_time':float(self.ui_builder.my_world.current_time),'poses':poses}
+            for key, sensor in getattr(self, '_project_device_sensors', {}).items():
+                sample.setdefault('devices', {})[key] = sensor(poses, sample['sim_time'])
+            self._project_track_file.write(json.dumps(sample, allow_nan=False)+'\n')
         return original_callback(self,*args,**kwargs)
     CommandController.callback_physics=track_objects
     original_attach=CuroboMotion.attach_obj
@@ -872,6 +896,28 @@ def install():
                 'remaining_attachments':remaining,'success':True})+'\n')
         return restored
     def attach(self,prim_paths,link_name='attached_object',ee_position=[0,0,0],ee_rotation=[1,0,0,0]):
+        if os.environ.get('GENIE_COMPOSED_TABLETOP')=='1':
+            stage=omni.usd.get_context().get_stage()
+            selected=[Sdf.Path(path) for path in prim_paths]
+            actor_roots={str(path).split('/')[3] for path in selected if str(path).startswith('/World/Objects/')}
+            for actor in actor_roots:
+                root=stage.GetPrimAtPath('/World/Objects/'+actor)
+                if not root:continue
+                linked=set()
+                for prim in Usd.PrimRange(root):
+                    if not prim.IsA(UsdPhysics.Joint):continue
+                    joint=UsdPhysics.Joint(prim)
+                    bodies=[*joint.GetBody0Rel().GetTargets(),*joint.GetBody1Rel().GetTargets()]
+                    if len(bodies)!=2 or not all(body.HasPrefix(root.GetPath()) for body in bodies):continue
+                    for body,other in (bodies,bodies[::-1]):
+                        if any(path.HasPrefix(body) for path in selected):linked.add(other)
+                for path in sorted(linked):
+                    body=stage.GetPrimAtPath(path)
+                    if not body or not body.HasAPI(UsdPhysics.RigidBodyAPI):continue
+                    selected.extend(p.GetPath() for p in Usd.PrimRange(body) if p.IsA(UsdGeom.Mesh)
+                                    and p.HasAPI(UsdPhysics.CollisionAPI)
+                                    and UsdPhysics.CollisionAPI(p).GetCollisionEnabledAttr().Get() is not False)
+            prim_paths=list(dict.fromkeys(str(path) for path in selected))
         # Contact planning may exclude this mesh. Reintroduce its geometry for
         # the attachment manager to fit; the manager then disables its world
         # slot and carries it with the arm. No physical attachment is created.
@@ -901,13 +947,18 @@ def install():
         global _controller
         _controller=self
         cfg=self.data['command_config'];name=cfg.get('command')
-        if name in ('ProjectXprPreflight', 'ProjectXprExecute', 'ProjectXprApproach'):
-            if not balance_scene(omni.usd.get_context().get_stage()):
+        if name in ('ProjectXprPreflight', 'ProjectXprExecute', 'ProjectXprApproach','ProjectCheckedTabletopPath'):
+            if name=='ProjectCheckedTabletopPath':
+                if os.environ.get('GENIE_COMPOSED_TABLETOP')!='1' or any(
+                        phase.get('mode','world')!='world' or not phase.get('fixed_passive')
+                        for phase in cfg['phases']):
+                    raise ValueError('Checked tabletop path needs an active composed scene and fixed passive joints')
+            elif not balance_scene(omni.usd.get_context().get_stage()):
                 raise ValueError('XPR trajectory query without a balance scene')
             from xpr_path_planner import approach, checked_release, dispatch, plan
             if name=='ProjectXprApproach':
                 approach(self,cfg)
-            elif name=='ProjectXprExecute':
+            elif name in ('ProjectXprExecute','ProjectCheckedTabletopPath'):
                 dispatch(self,cfg)
             else:
                 if cfg.get('cache_release') and checked_release(self,cfg['phases'][0]) is not None:
@@ -979,23 +1030,33 @@ def install():
                 transport=None
                 self.data_to_send={'success': True, 'enabled': False}
                 return
-            request={key: np.asarray(cfg[key], dtype=float) for key in (
-                'live_tool_world','fixture_world','payload_in_tool','payload_bounds','fixture_bounds')}
+            keys = ('live_tool_world', 'payload_in_tool')
+            if 'fixture_world' in cfg:
+                keys += ('fixture_world','payload_bounds','fixture_bounds')
+            request={key: np.asarray(cfg[key], dtype=float) for key in keys}
             for key, value in request.items():
                 expected_shape=(2,3) if key.endswith('_bounds') else (4,4)
                 if value.shape!=expected_shape or not np.isfinite(value).all():
                     raise ValueError('Invalid transport clearance geometry: '+key)
-            if any((request[key][1] <= request[key][0]).any() for key in ('payload_bounds','fixture_bounds')):
+            if any((box[1] <= box[0]).any() for key,box in request.items() if key.endswith('_bounds')):
                 raise ValueError('Transport clearance bounding boxes must have positive volume')
-            margin=float(cfg['margin_m'])
+            margin=float(cfg.get('margin_m', 0.))
             if cfg['arm'] not in ('left','right') or not 0. <= margin <= .01:
                 raise ValueError('Invalid transport clearance arm or margin')
+            if 'min_payload_up_z' in cfg:
+                min_up = float(cfg['min_payload_up_z'])
+                if not 0. <= min_up <= 1.:
+                    raise ValueError('Invalid minimum upward component for the carried payload')
+                request['min_payload_up_z'] = min_up
+            if 'fixture_world' not in request and 'min_payload_up_z' not in request:
+                raise ValueError('The payload transport guard requires a clearance or orientation constraint')
             world_from_robot=np.eye(4)
             world_from_robot[:3,3]=to_numpy(self.robot_init_position)
             wxyz=to_numpy(self.robot_init_rotation)
             world_from_robot[:3,:3]=Rotation.from_quat(wxyz[[1,2,3,0]]).as_matrix()
-            transport={**request, 'arm': cfg['arm'], 'margin_m': margin, 'world_from_robot': world_from_robot,
-                       'fixture_from_robot': np.linalg.inv(request['fixture_world']) @ world_from_robot}
+            if 'fixture_world' in request:
+                request['fixture_from_robot'] = np.linalg.inv(request['fixture_world']) @ world_from_robot
+            transport={**request, 'arm': cfg['arm'], 'margin_m': margin, 'world_from_robot': world_from_robot}
             self.data_to_send={'success': True, 'enabled': True}
             return
         if name=='ProjectProbeSupport':
@@ -1114,6 +1175,12 @@ def install():
                 raise ValueError('Track outside task objects')
             if tcp_arm not in (None,'left','right') or tcp_arm and 'tcp' in paths:
                 raise ValueError('Invalid TCP tracking arm or key')
+            sensors = {}
+            for device in cfg.get('devices', []):
+                from composed_skills import implementation
+                module = implementation(device['action'])
+                sensors[str(device['index'])] = module.device_sensor(device['binding'], device['index'])
+            self._project_device_sensors = sensors
             self._project_track_paths=paths
             self._project_track_tcp_arm=tcp_arm
             if not hasattr(self,'_project_track_file'):

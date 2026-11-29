@@ -126,6 +126,8 @@ def detach_planner_payload(robot,arm):
 
 def require_payload_proxy(robot, name, arm, phase):
     prim = robot.get_object_prim_path(name)
+    if robot.scene_info['task_template']=='compose_tabletop':
+        prim=prim.rsplit('/entity',1)[0]
     link = 'attached_object' if arm == 'right' else 'left_attached_object'
     paths = robot.client.command_any({'command': 'ProjectSnapshot'}).get('planner_attachments', {}).get(link, [])
     passed = bool(paths) and all(path == prim or path.startswith(prim + '/') for path in paths)
@@ -136,7 +138,8 @@ def require_payload_proxy(robot, name, arm, phase):
 
 def pick(robot,name,arm,axis=0,offset=None,goal_topdown=False,goal_lookahead=False,
          pinch_axis_offset_m=0.,release_tcp_x_points_up=False,pinch_height_offsets_m=(0.,.002,-.002),
-         custom_pose_options=None,lift_probe_distance_m=None,lift_recovery=None,lift_tracking_recovery=None):
+         custom_pose_options=None,lift_probe_distance_m=None,lift_recovery=None,lift_tracking_recovery=None,
+         lift_from_measured_grasp=False):
     kinematic=robot.client.command_any({'command':'ProjectKinematicSnapshot'})
     note(robot,'model_snapshot',snapshot=kinematic)
     info=robot.scene_info['layout'][name];interaction=robot.interactions.get(info['usd'],{})
@@ -305,25 +308,43 @@ def pick(robot,name,arm,axis=0,offset=None,goal_topdown=False,goal_lookahead=Fal
         if packing_grasp:
             robot.client.command_any({'command': 'ProjectTrackObjects', 'paths': {}})
     if lift_probe is not None and ok:
+        full_lift_m = .065 if lift_from_measured_grasp else .10
         probe_lift = float(center(robot, name)[2] - before[2])
         retained = .5 * lift_probe <= probe_lift <= lift_probe + .01
         probe_phase = 'phone_grasp_probe' if phone_grasp else 'grasp_lift_probe'
         note(robot, probe_phase, measured_lift_m=probe_lift, commanded_lift_m=lift_probe, passed=retained)
+        if lift_from_measured_grasp and lift_probe+.01 < probe_lift <= full_lift_m-lift_probe:
+            # Closing on an articulated body can raise it before the native departure.
+            # An overshoot needs a fresh hold measurement and the subsequent tracked full lift.
+            relative = np.linalg.inv(robot.get_ee_pose(arm)) @ pose(robot,name)
+            robot.client.run_step(24)
+            expected = robot.get_ee_pose(arm) @ relative
+            settled = pose(robot,name)
+            slip = float(np.linalg.norm(expected[:3,3]-settled[:3,3]))
+            tilt = float(Rotation.from_matrix(expected[:3,:3].T @ settled[:3,:3]).magnitude())
+            probe_lift = float(center(robot,name)[2]-before[2])
+            retained = .5*lift_probe <= probe_lift <= full_lift_m-lift_probe and slip <= .002 and tilt <= .04
+            note(robot,'grasp_overshoot_settle_probe',measured_lift_m=probe_lift,
+                 relative_translation_m=slip,relative_rotation_rad=tilt,passed=retained)
         if retained:
             lift_goal = pose(robot, name).copy()
             if not phone_grasp:
                 require_payload_proxy(robot, name, arm, 'grasp_probe_payload_attachment')
                 held = np.linalg.inv(robot.get_ee_pose(arm)) @ lift_goal
-            lift_goal[2, 3] += .10 - probe_lift
+            lift_goal[2, 3] += full_lift_m-probe_lift
             phase = 'phone_full_lift_after_probe' if phone_grasp else 'grasp_full_lift_after_probe'
             from skill_executor import SkillFailure
             try:
-                ok = move(robot, name, arm, lift_goal, phase)
+                if lift_from_measured_grasp:
+                    lift_recovery(lift_goal,held)
+                    ok=True
+                else:
+                    ok = move(robot, name, arm, lift_goal, phase)
             except SkillFailure as exc:
                 if lift_recovery is None or exc.kind != 'native_action_failed_before_rollback':
                     raise
                 ok = False
-            if not ok and lift_recovery is not None:
+            if not ok and lift_recovery is not None and not lift_from_measured_grasp:
                 lift_recovery(lift_goal, held)
                 ok = True
             if ok and not phone_grasp:
@@ -352,15 +373,16 @@ def pick(robot,name,arm,axis=0,offset=None,goal_topdown=False,goal_lookahead=Fal
     note(robot,'model_snapshot_after_grasp',snapshot=robot.client.command_any({'command':'ProjectKinematicSnapshot'}))
     return bool(ok and lifted)
 
-def move(robot,name,arm,target,text,*,slowdown_factor=1.):
+def move(robot,name,arm,target,text,*,slowdown_factor=1.,path_constraint=None):
     """Plan a native collision-checked motion at the requested execution speed."""
     if not np.isfinite(slowdown_factor) or slowdown_factor < 1.:
         raise ValueError('Native motion slowdown must be finite and at least one')
     candidates=np.asarray(target)
     if candidates.ndim==2:candidates=candidates[None]
+    constraints = {'path_constraint': path_constraint} if path_constraint is not None else {}
     ok=robot.move_actor_to_target_pose(name,candidates,arm=arm,
         move_config=MoveConfig(action_description=description(text),
-                               extra_params={'slowdown_factor': float(slowdown_factor)}))
+                               extra_params={'slowdown_factor': float(slowdown_factor)}, **constraints))
     note(robot,text,object=name,arm=arm,api_success=bool(ok),target=target,
          slowdown_factor=float(slowdown_factor),
          actual=robot.get_ee_pose(arm) if name=='gripper' else pose(robot,name))
@@ -685,8 +707,9 @@ def execute_task(robot):
     snapshot=robot.client.command_any({'command':'ProjectKinematicSnapshot'})
     deltas=[float(np.linalg.norm(np.asarray(snapshot['usd_links'][name])[:3,3]-link['position']))
         for name,link in snapshot['links'].items()]
-    note(robot,'render_baseline_gate',passed=max(deltas)<.002,max_position_error_m=max(deltas))
-    if max(deltas)>=.002:raise RuntimeError('Renderer transform baseline differs from native physics; task not executed')
+    diagnostic=os.environ.get('GENIE_MOTION_ONLY_DIAGNOSTIC')=='1'
+    note(robot,'render_baseline_gate',passed=max(deltas)<.002,max_position_error_m=max(deltas),motion_only_diagnostic=diagnostic)
+    if max(deltas)>=.002 and not diagnostic:raise RuntimeError('Renderer transform baseline differs from native physics; task not executed')
     install_grasp_contact_compatibility()
     task=robot.scene_info['task_template']
     instruction=robot.scene_info['official_instruction']['instruction']

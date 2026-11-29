@@ -20,15 +20,15 @@ class HttpError(Exception):
         super().__init__(message)
 
 
-def read_body(env):
+def read_body(env, limit=65536):
     if env.get("CONTENT_TYPE", "").partition(";")[0].strip().lower() != "application/json":
         raise HttpError(415, "Expected application/json")
     length = env.get("CONTENT_LENGTH") or ""
     if not re.fullmatch(r"[0-9]{1,9}", length):
         raise HttpError(411, "Content-Length required")
     size = int(length)
-    if size > 65536:
-        raise HttpError(413, "Request exceeds 64 KiB")
+    if size > limit:
+        raise HttpError(413, f"Request exceeds {limit} bytes")
     data = env["wsgi.input"].read(size)
     if len(data) != size:
         raise ValueError("Incomplete JSON request")
@@ -44,6 +44,58 @@ def create_app(directory, registry=None):
 
     def route(env):
         path, method = env["PATH_INFO"], env["REQUEST_METHOD"]
+        if path.startswith("/v1/production/"):
+            from production_catalog import Catalog, obj
+            catalog = Catalog()
+            route_name = path.removeprefix("/v1/production/")
+            from production_trial import Trials
+            trial_id = env.get("HTTP_X_GENIE_TRIAL")
+            ledger = Trials(catalog) if trial_id or route_name.startswith("trials") else None
+            if route_name == "trials" and method == "POST":
+                return 201, ledger.start(read_body(env)), []
+            if route_name.startswith("trials/") and method == "GET":
+                return 200,ledger.get(route_name.split("/",1)[1]),[]
+            if route_name == "trials/intervention" and method == "POST":
+                from production_catalog import label
+                data=read_body(env)
+                obj(data,["reason"])
+                ledger.event(trial_id,"developer_intervention",{"reason":label(data["reason"])})
+                return 200,ledger.get(trial_id),[]
+            if trial_id:
+                ledger.check(trial_id)
+            if route_name == "catalog" and method == "GET":
+                return 200, catalog.list(), []
+            if route_name == "adopt" and method == "POST":
+                data=read_body(env)
+                obj(data,["asset_id"])
+                asset=catalog.adopt(data["asset_id"])
+                if ledger:
+                    ledger.event(trial_id,"existing_asset",{"source":data["asset_id"],"version":asset["asset_id"]})
+                return 201,asset,[]
+            if route_name not in ("inspect","assets","skills","preview"):
+                raise HttpError(404,"Unknown route")
+            if method != "POST":
+                raise HttpError(405,"Use POST")
+            if route_name in ("inspect","assets"):
+                from production_assets import inspect, register
+                data = read_body(env, 48*1024*1024)
+                if route_name == "inspect":
+                    return 200, inspect(data), []
+                asset=register(catalog,data)
+                if ledger:
+                    ledger.event(trial_id,"asset_registration",{"version":asset["asset_id"],"annotations":asset["annotations"]})
+                return 201,asset,[]
+            data = read_body(env)
+            if route_name == "skills":
+                skill=catalog.save_skill(data)
+                if ledger:
+                    ledger.event(trial_id,"skill_registration",{"version":skill["version"],"steps":skill["steps"]})
+                return 201,skill,[]
+            obj(data, ["instruction","order"])
+            record=catalog.preview(data["order"],data["instruction"],trial=ledger.get(trial_id) if ledger else None)
+            if ledger:
+                ledger.event(trial_id,"order_preview",{"version":record["version"]})
+            return 200,record,[]
         if path == "/v1/openapi.json":
             if method != "GET":
                 raise HttpError(405, "Use GET")

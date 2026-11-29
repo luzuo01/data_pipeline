@@ -53,6 +53,11 @@ class BalanceSkills:
         self.xpr_clear_index = None
         self.xpr_retract_ratio = None
         self.xpr_release_ratio = None
+        self.px_grasp_ratio = None
+        self.px_at_entrance = False
+        self.px_clearance_path = None
+        self.px_clear_of_pan = False
+        self.px_release_position = None
 
     def fail(self, reason, **details):
         from skill_executor import SkillFailure
@@ -130,15 +135,18 @@ class BalanceSkills:
         if self.top:
             return self.xpr_pick(params, arm, before)
         rotation = Rotation.from_euler('y', np.pi / 2).as_matrix() @ Rotation.from_euler('z', np.pi).as_matrix()
-        offset = np.array([-.020, 0., .030])
+        # Center the finger pads below the upper rim of the cap. Grasping the
+        # upper edge lets the vial pitch out of the jaws during the side carry.
+        offset = np.array([-.018, 0., .024])
         grasp = before[:3, 3] + offset
         self.robot.open_gripper(arm)
         self.free(arm, grasp + self.direction * .12, rotation, 'approach_medicine_vial')
-        with self.e.contact_planning([self.vial_path]):
-            self.straight(arm, grasp, 'contact_medicine_vial')
-            self.robot.close_gripper(arm)
-            self.straight(arm, self.robot.get_ee_pose(arm)[:3, 3] + [0., 0., .12], 'lift_medicine_vial')
-        self.accept_pick(params, arm, before)
+        if not self.xpr_follow(arm, tcp(grasp,rotation), 'contact_medicine_vial', mode='contact')['success']:
+            self.fail('px_vial_contact_unreachable')
+        self.robot.close_gripper(arm)
+        self.xpr_lift(params, arm, before)
+        self.e.event('px_vial_grasp_measured', vial_pose=self.e.ops.pose(self.robot,VIAL),
+                     hand_pose=self.robot.get_ee_pose(arm))
 
     def accept_pick(self, params, arm, before, *, attached=False):
         measured = self.e.ops.pose(self.robot, VIAL)
@@ -487,23 +495,83 @@ class BalanceSkills:
         arm = self.e.arm(params['role'])
         if self.top:
             return self.xpr_place(params, arm)
+        self.px_place(params, arm)
+
+    def px_place(self, params, arm):
         if self.door_position() < .09:
             self.fail('balance_entry_not_open')
+        if not self.px_at_entrance:
+            vial = self.e.ops.pose(self.robot, VIAL)
+            hand = self.robot.get_ee_pose(arm)
+            outside = hand.copy()
+            outside[:3,3] = self.position([-.18,-.22,0.])
+            outside[2,3] = hand[2,3]
+            entrance = outside.copy()
+            entrance[1,3] = self.position([0.,.008,0.])[1] + hand[1,3] - vial[1,3]
+            path = np.concatenate((segment(hand,outside)[1:], segment(outside,entrance)[1:]))
+            if not self.xpr_query([
+                phase('transfer_outside_side_opening', path, 'payload', fixed_passive=True, settle=.4),
+            ], execute=True)['success']:
+                self.fail('px_transfer_to_side_unreachable')
+            self.px_at_entrance = True
+
+        # Grip can settle against the cap during transfer. Fit the live vial
+        # proxy and generate fresh targets from the measured grip at the opening.
+        self.e.ops.detach_planner_payload(self.robot, arm)
+        self.xpr_attach(arm)
+        grip = self.robot.get_ee_pose(arm)
         vial = self.e.ops.pose(self.robot, VIAL)
-        current_grip = self.robot.get_ee_pose(arm)
-        object_to_hand = np.linalg.inv(vial) @ current_grip
-        local = np.array([0., 0., .1415])
-        vial[:3, 3] = self.position(local)
-        target = vial @ object_to_hand
-        goal, rotation = target[:3, 3], target[:3, :3]
-        self.free(arm, np.array([-.18, -.16, goal[2] + .035]), rotation, 'transfer_clear_of_balance_corner')
-        self.straight(arm, np.array([-.18, goal[1], goal[2] + .035]), 'transfer_outside_side_opening')
-        self.straight(arm, goal + [0., 0., .035], 'insert_through_side')
-        self.straight(arm, goal, 'lower_medicine_vial_to_pan')
-        error = float(np.linalg.norm(self.e.ops.pose(self.robot, VIAL)[:3, 3] - vial[:3, 3]))
-        if error > .012:
-            self.fail('medicine_vial_missed_pan_target', error_m=error)
-        self.e.facts.add('target:balance_pan')
+        bottle_to_hand = np.linalg.inv(vial) @ grip
+        yaw = np.arctan2(vial[1,0], vial[0,0])
+        pan = self.position(self.fixture['pan_local_m'])
+        finger = self.robot.get_joint_positions()['idx72_gripper_r_outer_joint1']
+        apertures = dict.fromkeys(min(0., max(finger+.030, target)) for target in (-.50,-.53,-.55,-.52))
+        self.e.event('px_held_at_side_opening', vial_position_m=vial[:3,3], bottle_to_hand=bottle_to_hand,
+                     vial_tilt_deg=float(np.rad2deg(np.arccos(np.clip(vial[2,2], -1., 1.)))))
+        # Land on the near half of the pan to keep the wrist camera outside
+        # the glass for as much of the insertion as possible.
+        for x,y,crossing_height,turn in ((-.027,.019,.034,32.),(-.029,.019,.034,32.),(-.027,.017,.034,30.),
+                                        (-.025,.017,.032,30.),(-.026,.020,.026,34.),(-.028,.016,.034,27.),
+                                        (-.030,.022,.031,35.),(-.018,.017,.034,28.),
+                                        (-.024,.014,.034,24.),(-.020,.014,.034,24.),(-.024,.014,.026,22.),
+                                        (-.020,.014,.028,29.),(-.022,.018,.033,18.),(-.024,.007,.038,16.),
+                                        (-.016,.008,.034,0.),(-.020,.011,.028,0.),(-.018,.014,.025,0.),
+                                        (-.016,.006,.039,0.),(-.020,.012,.030,8.),(-.020,.012,.030,-8.),
+                                        (-.016,.015,.032,14.),(-.016,.015,.032,-14.),(-.010,.017,.035,0.),
+                                        (-.024,.020,.030,0.),(-.022,.016,.020,0.),(-.018,.008,.046,0.)):
+            position = self.position([x,y,self.fixture['pan_local_m'][2]+.0315])
+            upright = Rotation.from_euler('z',yaw + np.deg2rad(turn)).as_matrix()
+            target = tcp(position,upright) @ bottle_to_hand
+            inside = target.copy()
+            inside[2,3] += crossing_height
+            entrance = inside.copy()
+            entrance[0,3] = grip[0,3]
+            path = np.concatenate((segment(grip,entrance)[1:], segment(entrance,inside)[1:],
+                                   segment(inside,target)[1:]))
+            insertion = phase('insert_through_side', path, 'payload', fixed_passive=True, settle=.4)
+            clear = target.copy()
+            clear[2,3] += .060
+            lift = segment(target,clear)[1:]
+            for release_target in apertures:
+                preview = phase('preview_vial_release_clearance', lift, 'release_preview',
+                                fixed_passive=True, right_finger_target=release_target)
+                result = self.xpr_query([insertion, preview], execute=True)
+                if result['success']:
+                    self.px_clearance_path = lift
+                    self.px_release_position = release_target
+                    break
+                if result.get('phase') == insertion['name']:
+                    break
+            if self.px_clearance_path is None:
+                continue
+            final = self.e.ops.pose(self.robot, VIAL)
+            error = float(np.linalg.norm(final[:3,3] - position))
+            self.e.event('px_pan_target_measured', error_m=error, vial_position_m=final[:3,3])
+            if error > .012 or np.linalg.norm(final[:2,3]-pan[:2]) > .034:
+                self.fail('medicine_vial_missed_pan_target', error_m=error)
+            self.e.facts.add('target:balance_pan')
+            return
+        self.fail('px_side_entry_unreachable', opening_m=self.door_position())
 
     def release_vial(self, params):
         arm = self.e.arm(params['role'])
@@ -512,12 +580,32 @@ class BalanceSkills:
         if self.top:
             self.xpr_release(arm)
         else:
-            self.robot.robot.open_gripper(id=arm, width=.4, detach=False)
-            self.e.ops.detach_planner_payload(self.robot, arm)
-            self.robot.client.run_step(60)
+            self.px_release(arm)
         self.e.holding.pop(params['role'])
         self.e.held_transforms.pop(params['role'])
         self.e.facts.add('released:' + VIAL)
+
+    def px_release(self, arm):
+        """Open just enough to release the vial within the side chamber."""
+        contract = self.robot.client.command_any({'command':'ProjectGripperConfiguration'})['grippers'][arm]
+        actuator = contract['actuator']
+        index = contract['joint_names'].index(actuator)
+        closed, opened = contract['closed_positions'][index], contract['opened_positions'][index]
+        initial = self.robot.get_joint_positions()[actuator]
+        if self.px_grasp_ratio is None:
+            self.px_grasp_ratio = float(np.clip((initial-closed)/(opened-closed),0.,1.))
+            self.xpr_finger_drive('save')
+        target = self.px_release_position
+        result = self.xpr_finger_position(arm, (target-closed)/(opened-closed))
+        self.e.ops.detach_planner_payload(self.robot, arm)
+        self.robot.client.run_step(90)
+        vial = self.e.ops.pose(self.robot, VIAL)
+        pan = self.position(self.fixture['pan_local_m'])
+        on_pan = (np.linalg.norm(vial[:2,3]-pan[:2]) <= .039
+                  and abs(vial[2,3]-pan[2]-.0295) < .007 and vial[2,2] > np.cos(np.deg2rad(3.)))
+        self.e.event('px_release_measurement', finger=result, vial_position_m=vial[:3,3], on_pan=on_pan)
+        if not on_pan:
+            self.fail('px_vial_did_not_settle_on_pan', vial_position_m=vial[:3,3].tolist())
 
     def xpr_release(self, arm):
         self.xpr_finger_drive('save')
@@ -647,11 +735,40 @@ class BalanceSkills:
             self.xpr_finger_drive('restore')
             self.e.facts.add('balance_withdrawn')
             return
-        self.straight(arm, self.robot.get_ee_pose(arm)[:3, 3] + [0., 0., .07], 'clear_weighing_pan')
-        self.robot.close_gripper(arm)
-        self.straight(arm, self.robot.get_ee_pose(arm)[:3, 3] + self.direction * .15, 'withdraw_from_balance')
-        self.e.restore_contact_planning()
+        if not self.px_clear_of_pan:
+            self.px_clear_pan(arm)
+        start = self.robot.get_ee_pose(arm)
+        outside = start.copy()
+        outside[0,3] = self.position([-.18,0.,0.])[0]
+        if not self.xpr_query([phase('withdraw_from_balance', segment(start,outside)[1:],
+                                     fixed_passive=True, settle=.4)], execute=True)['success']:
+            self.fail('px_withdrawal_rejected', phase='withdraw_from_balance')
+        self.xpr_finger_drive('restore')
         self.e.facts.add('balance_withdrawn')
+
+    def px_clear_pan(self, arm):
+        before = self.e.ops.pose(self.robot, VIAL)
+        lift = phase('clear_weighing_pan', self.px_clearance_path, 'contact', fixed_passive=True, settle=.4)
+        if not self.xpr_query([lift], execute=True, cache_release=True)['success']:
+            self.fail('px_withdrawal_rejected', phase=lift['name'])
+        vial = self.e.ops.pose(self.robot, VIAL)
+        displacement = float(np.linalg.norm(vial[:3,3]-before[:3,3]))
+        if displacement > .004:
+            self.fail('px_vial_displaced_during_clearance', displacement_m=displacement)
+        bounds = self.robot.client.command_any({'command':'ProjectGripperCollisionBounds','arm':arm})
+        if not bounds.get('success'):
+            self.fail('px_withdraw_gripper_bounds_unavailable')
+        cap_top = vial[2,3] + .0395*vial[2,2] + .016*np.linalg.norm(vial[2,:2])
+        fingers = [np.asarray(shape['corners_world_m']) for shape in bounds['shapes']
+                   if any(part in shape['path'] for part in ('_inner_link', '_outer_link', '_support_link'))]
+        if not fingers:
+            self.fail('px_withdraw_gripper_bounds_unavailable')
+        minimum = min(float(corners[:,2].min()) for corners in fingers)
+        self.e.event('px_fingers_clear_of_vial', min_finger_z_m=minimum, cap_top_z_m=cap_top)
+        if minimum < cap_top + .001:
+            self.fail('px_fingers_not_clear_of_vial', clearance_m=minimum-cap_top)
+        self.xpr_finger_position(arm, self.px_grasp_ratio)
+        self.px_clear_of_pan = True
 
     def verify(self):
         samples = []

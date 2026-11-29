@@ -1,0 +1,9 @@
+{
+  "asset_id": "chemlab_medicine_vial",
+  "instance": "medicine_vial",
+  "usd": "objects/chemlab/chemlab_medicine_vial/Aligned.usda",
+  "aliases": ["药瓶", "medicine vial", "laboratory vial"],
+  "grasp": {"profile": "topdown_box", "axis": 0, "offset_m": [0, 0, 0.019]},
+  "upright_yaw_candidates_deg": [15, 0, 35],
+  "initial_xy_m": [0, -0.23]
+}

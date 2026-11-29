@@ -945,6 +945,9 @@ class SkillExecutor:
     def move_held(self,p):
         if self.holding.get(p['role'])!=p['object']:raise SkillFailure('not_held',p)
         if self.balance:return self.balance.move_to_pan(p)
+        if self.spec.get('template')=='compose_tabletop':
+            from task_plugins import load
+            return load('compose_tabletop').move_held(self,p)
         if p['target'].startswith('packing_') and p['target'].endswith('_contact'):
             self.align_packaging(p);return
         geometry={}
@@ -1754,7 +1757,16 @@ class SkillExecutor:
             if time.monotonic()-self.started>self.max_wall_seconds:raise SkillFailure('wall_time_budget',{})
             before=self.state()
             self.event('step_started',step=step,state=before,sim_time=before.get('sim_time'))
-            try:getattr(self,step['skill'])(step['parameters'])
+            try:
+                if step['skill'] in self.spec.get('composed_skills',{}):
+                    from composed_skills import implementation
+                    self.ops.note(self.robot,'model_snapshot_before_operation',
+                                  snapshot=self.robot.client.command_any({'command':'ProjectKinematicSnapshot'}))
+                    implementation(step['skill']).execute(self,step['parameters'])
+                    self.ops.note(self.robot,'model_snapshot_after_operation',
+                                  snapshot=self.robot.client.command_any({'command':'ProjectKinematicSnapshot'}))
+                else:
+                    getattr(self,step['skill'])(step['parameters'])
             except Exception as exc:
                 missing_observation=(isinstance(exc,SkillFailure) and
                                      exc.details.get('recovery_failure_kind')=='observation_missing')
@@ -1764,6 +1776,8 @@ class SkillExecutor:
                     sim_time=failed_state.get('sim_time') if failed_state else None)
                 raise
             self.executed.append(step['id'])
+            if self.spec['template']=='compose_tabletop':
+                self.facts.add('composed_step:'+step['id'])
             after=self.state()
             self.event('step_succeeded',step_id=step['id'],state=after,sim_time=after.get('sim_time'))
         return True
@@ -1785,9 +1799,17 @@ def run_structured(robot,ops,request,*,before_plan=None):
         lo,hi=np.asarray(table['bounds_xy_m'])
         for name in names:
             current=ops.pose(robot,name)
-            points=transformed_points(current,bbox_corners(*ops.local_box(robot,name)))
+            corners=bbox_corners(*ops.local_box(robot,name))
+            points=transformed_points(current,corners)
+            height=table['height_m']
+            composition=spec.get('placement_geometry',{}).get('goal',{})
+            if composition.get('placement','unseated') is None and name==composition.get('workpiece'):
+                from task_plugins import load
+                fixture=ops.pose(robot,composition['reference'])
+                seated=load('compose_tabletop').desired(spec,fixture)
+                height=float(transformed_points(seated,corners)[:,2].min())
             settle[name]={'drift_m':float(np.linalg.norm(current[:3,3]-before[name][:3,3])),
-                          'height_gap_m':float(points[:,2].min()-table['height_m']),
+                          'height_gap_m':float(points[:,2].min()-height),
                           'inside_support':bool((points[:,:2]>=lo-.002).all() and (points[:,:2]<=hi+.002).all())}
         gap_limits=(-.005,.003) if spec['template']=='put_the_cap_on_the_pen_new' else (-.025,.022)
         passed=all(row['inside_support'] and row['drift_m']<=.006 and gap_limits[0]<=row['height_gap_m']<=gap_limits[1]
@@ -1816,6 +1838,9 @@ def run_structured(robot,ops,request,*,before_plan=None):
     (folder/'gripper-contract.json').write_text(json.dumps(contract,indent=2))
     if before_plan is not None and before_plan(executor) is not True:
         return False
+    if spec['template']=='compose_tabletop':
+        from task_plugins import load
+        load('compose_tabletop').track(executor)
     planner=StructuredPlanner(adapter,spec,folder,request['instruction'])
     failure=None
     for revision in range(3):
