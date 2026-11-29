@@ -1,0 +1,11 @@
+{
+  "name": "确认时间并启动超声",
+  "steps": [
+    {
+      "action": "set_confirm_start_timer",
+      "criteria": {
+        "minutes": 1
+      }
+    }
+  ]
+}

@@ -1,0 +1,14 @@
+{
+  "name": "连续按压活塞两次",
+  "steps": [
+    {
+      "action": "press_plunger",
+      "repeat": 2,
+      "limits_mm": {
+        "stroke": 7,
+        "reset": 1,
+        "drift": 5
+      }
+    }
+  ]
+}

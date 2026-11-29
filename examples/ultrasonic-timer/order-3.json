@@ -1,0 +1,11 @@
+{
+  "instruction": "用 G2 右臂在SB-5200DTD超声清洗仪网篮上执行确认时间并启动超声（minutes=3）",
+  "order": {
+    "layouts": 10,
+    "per_layout": 1,
+    "placement": null,
+    "parameters": {
+      "minutes": 3
+    }
+  }
+}

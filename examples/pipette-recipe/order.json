@@ -1,0 +1,8 @@
+{
+  "instruction": "用 G2 右臂在支架上执行连续按压活塞两次",
+  "order": {
+    "placement": null,
+    "layouts": 1,
+    "per_layout": 1
+  }
+}
