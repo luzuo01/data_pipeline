@@ -16,3 +16,5 @@ python submit_pack.py submit refs.json "$sample/order-3.json"
 独立验收读取同一回合 120 Hz 日志，要求按顺序观测到待机初态、目标待确认、按下确认后仍待机、回弹、再次按压后运行。动作序列、模拟帧或测试用例的结果都不能替代合格回合的轨迹与视频。数据是否交付以具体作业回执为准。
 
 控制器从当前碰撞网格计算接触位置，从拨片和旋钮轴的相对位置计算力臂。每次沿拨片切线分段进给，用实测转角决定何时停止，随后检查确认分钟数、回弹和启动状态。
+
+从平台根目录运行 `PYTHONPATH=. .venv/bin/python examples/ultrasonic-timer/verify_delivery.py 数据集目录 --minutes 3 --layouts 10` 可核对已下载的批次。先解压数据包。脚本查阅 LeRobot 官方读取回执，逐帧解码合成视频，并在每个回合归档的 120 Hz 物理日志中定位五个状态。布局按设备实测初始平移和朝向去重。1 分钟首单改用 `--minutes 1 --layouts 1`。
