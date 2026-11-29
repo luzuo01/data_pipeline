@@ -390,6 +390,9 @@ def track(executor):
     result = robot.client.command_any({'command':'ProjectTrackObjects','paths':paths,'devices':devices})
     if result.get('success') is not True or set(result.get('tracked',[]))!=set(paths):
         raise RuntimeError('Native tracking did not subscribe to the composition bindings')
+    if devices:
+        # Publish the first measured state before a controller reads its input.
+        robot.client.run_step(2)
 
 
 def verify_task(executor):
