@@ -107,6 +107,22 @@ class Intake(unittest.TestCase):
         status, issue = self.post('/v1/production/skills',{'name':'吸取 100 µL','steps':[{'action':'press_plunger'}]})
         self.assertEqual((status,issue['code']),(422,'MEASUREMENT_MISSING'))
 
+    def test_large_fixture_forces_workpiece_into_free_supported_space(self):
+        import numpy as np
+        from scene_composer import free_tabletop_offset
+        plane = np.array([[-.4, -.4], [.4, .4]])
+        fixtures = [('fixture', np.array([-.25, -.31, .70]), np.array([.05, .01, .96]))]
+        low, high = np.array([-.07, -.27, .70]), np.array([0., -.20, .84])
+        offset = free_tabletop_offset(low, high, plane, fixtures)
+        self.assertGreater(np.linalg.norm(offset), .05)
+        self.assertTrue(np.all(low[:2] + offset >= plane[0] + .006))
+        self.assertTrue(np.all(high[:2] + offset <= plane[1] - .006))
+        lo, hi = fixtures[0][1:]
+        self.assertTrue(np.any(low[:2]+offset >= hi[:2]+.035-1e-9) or
+                        np.any(high[:2]+offset <= lo[:2]-.035+1e-9))
+        with self.assertRaisesRegex(ValueError, 'No supported'):
+            free_tabletop_offset(low, high, np.array([lo[:2], hi[:2]]), fixtures)
+
     def test_ten_distinct_usd_layouts_with_locked_fixture(self):
         workpiece,reference = self.assets()
         from types import SimpleNamespace

@@ -472,6 +472,31 @@ def replace_support(stage, metadata, source, row):
             "physics": "native_collision_static_triangle_mesh", "collision_meshes": exact_colliders}
 
 
+def free_tabletop_offset(low, high, plane, occupied, clearance=.035):
+    """Find the closest supported XY translation clear of fixed scene geometry."""
+    minimum = plane[0] + .006 - low[:2]
+    maximum = plane[1] - .006 - high[:2]
+    if np.any(minimum > maximum):
+        raise ValueError("Workpiece footprint exceeds available tabletop")
+    forbidden = [(bottom[:2] - high[:2] - clearance, top[:2] - low[:2] + clearance)
+                 for _, bottom, top in occupied
+                 if min(high[2], top[2]) - max(low[2], bottom[2]) > .003]
+    # The closest feasible point lies on the nominal position, a table edge,
+    # an obstacle face, or the intersection of two such boundaries.
+    axes = []
+    for axis in range(2):
+        coords = [0., minimum[axis], maximum[axis]]
+        coords.extend(edge[axis] for box in forbidden for edge in box)
+        axes.append(np.unique(np.clip(coords, minimum[axis], maximum[axis])))
+    candidates = (np.array([x, y]) for x in axes[0] for y in axes[1])
+    feasible = (xy for xy in candidates if not any(
+        np.all(xy > lo) and np.all(xy < hi) for lo, hi in forbidden))
+    offset = min(feasible, key=lambda xy: float(xy @ xy), default=None)
+    if offset is None:
+        raise ValueError("No supported workpiece position clears the scene fixtures")
+    return offset
+
+
 def relocate(stage, metadata, source, support, rng, vary, task):
     transforms = {}
     height = support["height_m"] - source["height_m"]
@@ -507,7 +532,13 @@ def relocate(stage, metadata, source, support, rng, vary, task):
         prim = stage.GetPrimAtPath("/World/Objects/" + name)
         set_pose(prim, xyz, q)
         low, high = world_bounds(stage, str(prim.GetPath()) + "/entity")
-        if np.any(low[:2] < plane[0] + .006) or np.any(high[:2] > plane[1] - .006):
+        if composition and not seated and name == goal['workpiece']:
+            offset = free_tabletop_offset(low, high, plane, occupied)
+            if np.any(offset):
+                xyz[:2] += offset
+                set_pose(prim, xyz, q)
+                low, high = world_bounds(stage, str(prim.GetPath()) + "/entity")
+        if np.any(low[:2] < plane[0] + .006 - 1e-9) or np.any(high[:2] > plane[1] - .006 + 1e-9):
             raise ValueError(f"{name} footprint extends outside support")
         supporting_height = support["height_m"]
         if seated and name == goal['workpiece']:
