@@ -1,0 +1,46 @@
+[
+  {
+    "filename": "cleaning_part.usda",
+    "name": "铝合金圆柱清洗件",
+    "role": "workpiece",
+    "body": "entity",
+    "feature": "entity",
+    "free_upright_yaw": true
+  },
+  {
+    "filename": "cleaner.usda",
+    "name": "SB-5200DTD超声清洗仪网篮",
+    "role": "reference",
+    "body": "entity",
+    "feature": "entity/basket_floor",
+    "placement_inner_bounds_xy_m": [
+      [
+        -0.092,
+        -0.129
+      ],
+      [
+        0.092,
+        0.129
+      ]
+    ],
+    "bindings": {
+      "clean_metal_part_to_expiry": {
+        "prim": "rotor",
+        "carriage": "carriage",
+        "turn_joint": "KnobTurn",
+        "press_joint": "KnobPress",
+        "turn_tab": "rotor/tab",
+        "press_face_m": [
+          -0.183,
+          -0.078,
+          0.192
+        ],
+        "turn_tab_m": [
+          -0.178,
+          -0.085,
+          0.229
+        ]
+      }
+    }
+  }
+]
