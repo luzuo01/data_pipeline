@@ -188,9 +188,14 @@ def scene_failure(run):
             if event.get("event") != "step_failed":
                 continue
             reason = event.get("error_type")
-            if reason not in SCENE_SENSITIVE_FAILURES:
-                return None
             step = event["step"]
+            if reason not in SCENE_SENSITIVE_FAILURES:
+                spec_path = run / "evidence/task-spec.json"
+                if not isinstance(reason,str) or not reason.endswith("_UNREACHABLE") or not spec_path.is_file():
+                    return None
+                descriptor = read_json(spec_path).get("composed_skills", {}).get(step["skill"], {})
+                if reason not in descriptor.get("failures", []):
+                    return None
             params = step.get("parameters", {})
             details = event.get("details") or {}
             return "/".join([reason, step["skill"], params.get("target", params.get("object","")),

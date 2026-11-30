@@ -380,13 +380,43 @@ def move(robot,name,arm,target,text,*,slowdown_factor=1.,path_constraint=None):
     candidates=np.asarray(target)
     if candidates.ndim==2:candidates=candidates[None]
     constraints = {'path_constraint': path_constraint} if path_constraint is not None else {}
-    ok=robot.move_actor_to_target_pose(name,candidates,arm=arm,
-        move_config=MoveConfig(action_description=description(text),
-                               extra_params={'slowdown_factor': float(slowdown_factor)}, **constraints))
+    from skill_executor import SkillFailure
+    free_approach = (arm == 'right' and name == 'gripper' and len(candidates) > 1 and
+                     path_constraint is None and os.environ.get('GENIE_COMPOSED_TABLETOP') == '1')
+    try:
+        ok=robot.move_actor_to_target_pose(name,candidates,arm=arm,
+            move_config=MoveConfig(action_description=description(text),
+                                   extra_params={'slowdown_factor': float(slowdown_factor)}, **constraints))
+    except SkillFailure as exc:
+        if not free_approach or exc.kind != 'native_action_failed_before_rollback':
+            raise
+        ok = False
+    if not ok and free_approach:
+        ok = checked_gripper_approach(robot,arm,candidates,text)
     note(robot,text,object=name,arm=arm,api_success=bool(ok),target=target,
          slowdown_factor=float(slowdown_factor),
          actual=robot.get_ee_pose(arm) if name=='gripper' else pose(robot,name))
     return bool(ok)
+
+def checked_gripper_approach(robot, arm, candidates, label):
+    from balance_skills import segment
+    # Keep the wrist above the fixture during the lateral leg before descending.
+    for target in candidates:
+        hand = robot.get_ee_pose(arm)
+        overhead = hand.copy()
+        overhead[:2,3] = target[:2,3]
+        overhead[2,3] = max(hand[2,3],target[2,3])
+        turned = overhead.copy()
+        turned[:3,:3] = target[:3,:3]
+        for route in ((hand,overhead,turned,target),(hand,target)):
+            waypoints = np.concatenate([segment(a,b)[1:] for a,b in zip(route,route[1:])])
+            result = robot.client.command_any({'command':'ProjectCheckedTabletopPath','phases':[
+                {'name':label,'poses':waypoints.tolist(),'fixed_passive':True,'settle':.35}]})
+            note(robot,'empty_hand_approach_candidate',phase_name=label,result=result)
+            if result.get('success') is True:
+                return True
+    return False
+
 
 def unload_gripper(robot, arm, profile):
     command = {'command': 'ProjectGripUnload', 'arm': arm}

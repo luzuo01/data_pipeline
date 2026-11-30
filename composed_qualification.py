@@ -99,7 +99,7 @@ def integrated_pilot(main_path, job, goal):
     if 'job_path' not in pilot:
         request = ROOT/'requests'/('pilot-'+job['job_id']+'.json')
         write(request,{'instruction':job['production']['instruction'],'goals':{TASK_ID:goal},
-                       'scene_request':{**job['production']['scene_request'],'scene_count':1,'seed':8143},
+                       'scene_request':{**job['production']['scene_request'],'scene_count':1},
                        'trajectory_request':{'total_episodes':1}})
         result = subprocess.run([str(ROOT/'.venv/bin/python'),str(ROOT/'prepare_skill_plans.py'),
                                  '--instruction-file',str(request),'--tasks',TASK_ID,

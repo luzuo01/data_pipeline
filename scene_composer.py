@@ -652,6 +652,15 @@ def compile_scene(task, source_id, adapter, workspace, *, mode, seed, variation=
             support = replace_support(stage, metadata, source, support_asset)
         if composition is not None and 'work_surface_height_m' in composition['goal']:
             support = adjust_work_surface(stage,support,composition['goal']['work_surface_height_m'])
+        elif (composition and "layout" in variation and support['asset_id'] == 'chemlab_scene_table'
+              and composition['goal']['placement'] == 'on_fixture'):
+            from composed_skills import catalog
+            if any(catalog()[op['skill']].get('handoff') for op in composition['goal']['operations']):
+                # Keep the seated grasp in the bench's original working height range.
+                surface = composition['reference']['placement_slot'].get('surface_m')
+                grip = composition['workpiece']['grasp'].get('offset_m')
+                if surface and grip and surface[2] > grip[2]:
+                    support = adjust_work_surface(stage,support,support['height_m']-(surface[2]-grip[2]))
         if not stage.GetPrimAtPath(support["prim"]):
             raise ValueError("Background replacement requires an independent support asset")
         if background and support_asset and stage.GetPrimAtPath(SOURCE_PHONE_PLANE):
