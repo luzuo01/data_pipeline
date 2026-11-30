@@ -84,11 +84,35 @@ def grasp_yaws(grasp, attempt):
     return (-.18, .18, np.pi) if attempt else (0., np.pi)
 
 
+def check_release(executor, params):
+    if ends_at_handoff(executor.spec) and executor.holding.get(params['role']) == params['object']:
+        obj = executor.ops.pose(executor.robot,params['object'])
+        tcp = executor.robot.get_ee_pose(executor.arm(params['role']))
+        executor.geometry.cache.setdefault('seated_grasp_tcp', np.linalg.solve(obj,tcp))
+
+
 def grasp_options(executor, obj, arm, attempt):
     config = executor.spec['placement_geometry']
     asset = config['assets']['workpiece']
     grasp = asset['grasp']
     yaw_offsets = grasp_yaws(grasp, attempt)
+    relation = executor.geometry.cache.get('seated_grasp_tcp')
+    if relation is not None:
+        robot = executor.robot
+        actor = executor.ops.pose(robot,obj)
+        grip = actor @ relation
+        hover = grip.copy()
+        ref = config['goal']['reference']
+        fixture = executor.ops.pose(robot,ref)
+        rim = transformed_points(fixture,local_box(executor.spec,ref))[:,2].max()
+        hover[2,3] = max(grip[2,3]+.055,rim+.055)
+        robot.robot.open_gripper(id=arm,width=1.0,detach=False)
+        robot.client.run_step(16)
+        arrived = executor.ops.checked_gripper_approach(robot,arm,[hover],'seated_grasp_approach')
+        executor.event('seated_grasp_approach', reached=arrived, target=hover)
+        axis = actor[:2,grasp.get('axis',0)]
+        axis_yaw = np.arctan2(axis[1],axis[0]) if np.linalg.norm(axis) >= .1 else 0.
+        yaw_offsets = (np.arctan2(grip[1,0],grip[0,0])-axis_yaw,)
     def lift(target, held):
         from skill_executor import SkillFailure
         pose=target@np.linalg.inv(held)
