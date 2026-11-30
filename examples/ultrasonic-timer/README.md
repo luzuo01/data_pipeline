@@ -1,5 +1,7 @@
 # 超声面板技能提交样例
 
+本目录用于追溯早期简化模型实验。正式器材来源与模型核对记录见[电池实验室原始器材](../battery-lab-source/README.md)。
+
 从服务器的 fork 工作目录运行以下命令。API、worker 和提交终端都先执行 `source scripts/server-env.sh`。普通用户引用自己的登记回执即可重复下单。
 
 ```bash

@@ -1,0 +1,37 @@
+{
+  "revision": "5e78313990d96a51dfb51b79bd70224e90088526",
+  "verified_files": 54,
+  "mujoco": "3.17.0",
+  "models": {
+    "src/battery_lab/assets/cleaner_demo.xml": {
+      "bodies": 20,
+      "joints": 16,
+      "meshes": 19
+    },
+    "src/battery_lab/assets/instruments/balance.xml": {
+      "bodies": 4,
+      "joints": 2,
+      "meshes": 10
+    },
+    "src/battery_lab/assets/instruments/pipette_demo.xml": {
+      "bodies": 6,
+      "joints": 4,
+      "meshes": 15
+    }
+  },
+  "right_axis": [
+    0.0,
+    1.0,
+    0.0
+  ],
+  "press_range_m": [
+    0.0,
+    0.0036
+  ],
+  "handoff_local_m": [
+    0.27,
+    0.023,
+    0.0
+  ],
+  "free_discs": 7
+}
