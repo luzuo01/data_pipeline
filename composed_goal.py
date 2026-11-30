@@ -287,6 +287,19 @@ def author_objects(stage, metadata, task_info, selection, support, adapter):
         if not stage.GetPrimAtPath(entity) or not any(p.HasAPI(UsdPhysics.CollisionAPI) for p in stage.Traverse()
                                                        if p.GetPath().HasPrefix(prim.GetPath())):
             raise ValueError(f'Asset lacks an entity or collision geometry: {name}')
+        if role == 'workpiece' and asset.get('payload_parts'):
+            # Resolve thin loose contents against their moving support at each physics tick.
+            from pxr import Sdf
+            for path in ['entity', *asset['payload_parts']]:
+                body = stage.GetPrimAtPath(prim.GetPath().AppendPath(path))
+                body.AddAppliedSchema('PhysxRigidBodyAPI')
+                for field, dtype, default in (
+                        ('enableSpeculativeCCD', Sdf.ValueTypeNames.Bool, True),
+                        ('solverPositionIterationCount', Sdf.ValueTypeNames.Int, 64),
+                        ('solverVelocityIterationCount', Sdf.ValueTypeNames.Int, 8)):
+                    attr = body.CreateAttribute('physxRigidBody:'+field, dtype, custom=False)
+                    if not attr.HasAuthoredValueOpinion():
+                        attr.Set(default)
         lower, upper = world_bounds(stage,str(entity),local=True)
         xyz = [*asset['initial_xy_m'],support['height_m'] - float(lower[2])]
         if role=='workpiece' and goal['placement'] is None:

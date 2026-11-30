@@ -947,6 +947,12 @@ def install():
         global _controller
         _controller=self
         cfg=self.data['command_config'];name=cfg.get('command')
+        if name == 'ProjectTabletopApproachPosture':
+            if os.environ.get('GENIE_COMPOSED_TABLETOP') != '1' or cfg['mode'] not in ('remember','return'):
+                raise ValueError('Invalid tabletop posture request')
+            from xpr_path_planner import return_to_approach_posture
+            return_to_approach_posture(self, cfg)
+            return
         if name in ('ProjectXprPreflight', 'ProjectXprExecute', 'ProjectXprApproach','ProjectCheckedTabletopPath'):
             if name=='ProjectCheckedTabletopPath':
                 if os.environ.get('GENIE_COMPOSED_TABLETOP')!='1' or any(
