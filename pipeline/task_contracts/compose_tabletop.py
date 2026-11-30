@@ -243,16 +243,14 @@ def move_upright(executor, arm, relation, hand, fixture, candidates, phase):
         robot.client.command_any({'command':'ProjectTransportClearance','enabled':False})
 
 
-def move_held(executor, params):
+def measured_carry_transform(executor, actor, role, target):
     from skill_executor import SkillFailure
 
-    spec,robot,ops = executor.spec,executor.robot,executor.ops
-    actor,role,target = (params[key] for key in ('object','role','target'))
-    arm = executor.arm(role)
-    original = executor.held_transforms[role]
+    robot, arm = executor.robot, executor.arm(role)
     hand = robot.get_ee_pose(arm)
-    measured = ops.pose(robot,actor)
-    relation = np.linalg.inv(hand) @ measured
+    measured = executor.ops.pose(robot,actor)
+    relation = np.linalg.solve(hand,measured)
+    original = executor.held_transforms[role]
     if np.linalg.norm(relation[:3,3]-original[:3,3])>.008:
         if target not in (HANDOFF_HOVER,HANDOFF):
             raise SkillFailure('composed_grasp_slipped',{'object':actor})
@@ -262,7 +260,7 @@ def move_held(executor, params):
         probe[2,3] += .012
         tested = checked_path(robot,(hand,probe),'handoff_grip_lift_probe')
         live_hand = robot.get_ee_pose(arm)
-        live_obj = ops.pose(robot,actor)
+        live_obj = executor.ops.pose(robot,actor)
         travel = float(live_obj[2,3]-measured[2,3])
         expected = live_hand @ relation
         error = float(np.linalg.norm(expected[:3,3]-live_obj[:3,3]))
@@ -274,6 +272,38 @@ def move_held(executor, params):
         hand, measured = live_hand, live_obj
         relation = np.linalg.solve(hand,measured)
         executor.held_transforms[role] = relation
+    return hand, measured, relation
+
+
+def align_handoff_hover(executor, actor, role, goal, commanded_tcp):
+    # Correct the last commanded endpoint with the live object-space residual.
+    # A shifted grip must pass the measured lift test before another command.
+    for attempt in range(4):
+        hand, actual, _ = measured_carry_transform(executor,actor,role,HANDOFF_HOVER)
+        delta = goal[:3,3]-actual[:3,3]
+        error = float(np.linalg.norm(delta))
+        tilt = Rotation.from_matrix(goal[:3,:3].T @ actual[:3,:3]).magnitude()
+        if error <= .009 or error > .06 or tilt > .12:
+            return
+        corrected = commanded_tcp.copy()
+        corrected[:3,3] += delta * min(1.,.018/error)
+        # Check each updated trajectory with attached collision geometry.
+        result = checked_path(executor.robot,(hand,corrected),'handoff_hover_alignment')
+        executor.event('handoff_hover_alignment',attempt=attempt+1,observed_error_m=error,
+                       correction_m=(corrected[:3,3]-commanded_tcp[:3,3]).tolist(),
+                       planned=result.get('success') is True)
+        if result.get('success') is not True:
+            return
+        commanded_tcp = corrected
+
+
+def move_held(executor, params):
+    from skill_executor import SkillFailure
+
+    spec,robot,ops = executor.spec,executor.robot,executor.ops
+    actor,role,target = (params[key] for key in ('object','role','target'))
+    arm = executor.arm(role)
+    hand, measured, relation = measured_carry_transform(executor,actor,role,target)
     nominal,_ = resolve_target(executor.geometry,target,actor)
     workpiece = spec['placement_geometry']['assets']['workpiece']
     free_yaw = workpiece.get('free_upright_yaw')
@@ -337,9 +367,12 @@ def move_held(executor, params):
         yaw = float(np.rad2deg(np.arctan2(achieved_yaw[1,0],achieved_yaw[0,0])))
         achieved_tcp = robot.get_ee_pose(arm)[:3,3]
         achieved_index = int(np.argmin([np.linalg.norm(p[:3,3]-achieved_tcp) for p in native_candidates]))
-        goal = native_candidates[achieved_index] @ relation
+        tcp = native_candidates[achieved_index]
+        goal = tcp @ relation
         goal[:3,:3] = Rotation.from_euler('z',yaw,degrees=True).as_matrix() @ nominal[:3,:3]
         executor.geometry.cache['composed_placement_yaw'] = yaw
+    if target == HANDOFF_HOVER:
+        align_handoff_hover(executor,actor,role,goal,tcp)
     actual = ops.pose(robot,actor)
     error = float(np.linalg.norm(goal[:3,3]-actual[:3,3]))
     tilt = float(Rotation.from_matrix(goal[:3,:3].T@actual[:3,:3]).magnitude())
