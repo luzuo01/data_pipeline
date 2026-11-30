@@ -123,6 +123,15 @@ class Intake(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, 'No supported'):
             free_tabletop_offset(low, high, np.array([lo[:2], hi[:2]]), fixtures)
 
+    def test_pickup_is_staged_on_robot_side_of_wide_obstacle(self):
+        import numpy as np
+        from scene_composer import free_tabletop_offset
+        plane = np.array([[-.5,-.55],[.5,.55]])
+        fixture = [('box',np.array([-.25,-.34,0.]),np.array([.02,-.02,.3]))]
+        low, high = np.array([-.03,-.26,0.]),np.array([.003,-.22,.085])
+        offset = free_tabletop_offset(low,high,plane,fixture,robot_xy=np.array([-.69,0.]))
+        self.assertLessEqual(high[0]+offset[0],fixture[0][1][0]-.035+1e-7)
+
     def test_ten_distinct_usd_layouts_with_locked_fixture(self):
         workpiece,reference = self.assets()
         from types import SimpleNamespace

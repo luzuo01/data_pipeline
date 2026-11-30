@@ -472,7 +472,7 @@ def replace_support(stage, metadata, source, row):
             "physics": "native_collision_static_triangle_mesh", "collision_meshes": exact_colliders}
 
 
-def free_tabletop_offset(low, high, plane, occupied, clearance=.035):
+def free_tabletop_offset(low, high, plane, occupied, clearance=.035, robot_xy=None):
     """Find the closest supported XY translation clear of fixed scene geometry."""
     minimum = plane[0] + .006 - low[:2]
     maximum = plane[1] - .006 - high[:2]
@@ -491,13 +491,37 @@ def free_tabletop_offset(low, high, plane, occupied, clearance=.035):
     candidates = (np.array([x, y]) for x in axes[0] for y in axes[1])
     feasible = (xy for xy in candidates if not any(
         np.all(xy > lo) and np.all(xy < hi) for lo, hi in forbidden))
-    offset = min(feasible, key=lambda xy: float(xy @ xy), default=None)
+    center = (low[:2] + high[:2]) / 2
+    def staging_cost(xy):
+        if robot_xy is None:
+            return (False, float(xy @ xy))
+        # Prefer the near side of a tall fixture when staging an item for pickup.
+        # Test the approach ray against each obstacle expanded by the workpiece radius.
+        delta = center + xy - robot_xy
+        blocked = False
+        for lo, hi in forbidden:
+            t0, t1 = 0., 1.
+            for axis in range(2):
+                lower, upper = center[axis]+lo[axis], center[axis]+hi[axis]
+                if abs(delta[axis]) < 1e-9:
+                    if not lower < robot_xy[axis] < upper:
+                        t1 = -1.
+                        break
+                else:
+                    entry, leave = sorted(((lower-robot_xy[axis])/delta[axis],
+                                           (upper-robot_xy[axis])/delta[axis]))
+                    t0, t1 = max(t0,entry), min(t1,leave)
+            if t0 < t1-1e-7:
+                blocked = True
+                break
+        return (blocked, float(xy @ xy))
+    offset = min(feasible, key=staging_cost, default=None)
     if offset is None:
         raise ValueError("No supported workpiece position clears the scene fixtures")
     return offset
 
 
-def relocate(stage, metadata, source, support, rng, vary, task):
+def relocate(stage, metadata, source, support, rng, vary, task, robot_xy=None):
     transforms = {}
     height = support["height_m"] - source["height_m"]
     # Use small, seeded independent offsets so object-to-target transforms genuinely change.
@@ -533,7 +557,7 @@ def relocate(stage, metadata, source, support, rng, vary, task):
         set_pose(prim, xyz, q)
         low, high = world_bounds(stage, str(prim.GetPath()) + "/entity")
         if composition and not seated and name == goal['workpiece']:
-            offset = free_tabletop_offset(low, high, plane, occupied)
+            offset = free_tabletop_offset(low, high, plane, occupied, robot_xy=robot_xy)
             if np.any(offset):
                 xyz[:2] += offset
                 set_pose(prim, xyz, q)
@@ -667,7 +691,11 @@ def compile_scene(task, source_id, adapter, workspace, *, mode, seed, variation=
             raise ValueError("Background contains an overlapping implicit support plane")
         if background:
             floor_alignment = align_room_floor(stage,support)
-        changes, occupied = relocate(stage, metadata, source, support, rng, "layout" in variation, task)
+        robot_xy = None
+        if composition and composition['goal']['placement'] == 'on_fixture':
+            robot_xy = np.asarray(composition['goal'].get('robot_base_pose', {}).get(
+                'xy_m', task_info['robot']['robot_init_pose']['position'][:2]))
+        changes, occupied = relocate(stage, metadata, source, support, rng, "layout" in variation, task, robot_xy)
         if composition is not None:
             metadata['project_composed_goal']['support'] = support
         if "distractors" in variation:
