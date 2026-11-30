@@ -254,7 +254,26 @@ def move_held(executor, params):
     measured = ops.pose(robot,actor)
     relation = np.linalg.inv(hand) @ measured
     if np.linalg.norm(relation[:3,3]-original[:3,3])>.008:
-        raise SkillFailure('composed_grasp_slipped',{'object':actor})
+        if target not in (HANDOFF_HOVER,HANDOFF):
+            raise SkillFailure('composed_grasp_slipped',{'object':actor})
+        # An object suspended above the handoff may have shifted within the fingers.
+        # Re-observe a physical lift before using the changed transform for descent.
+        probe = hand.copy()
+        probe[2,3] += .012
+        tested = checked_path(robot,(hand,probe),'handoff_grip_lift_probe')
+        live_hand = robot.get_ee_pose(arm)
+        live_obj = ops.pose(robot,actor)
+        travel = float(live_obj[2,3]-measured[2,3])
+        expected = live_hand @ relation
+        error = float(np.linalg.norm(expected[:3,3]-live_obj[:3,3]))
+        tilt = Rotation.from_matrix(expected[:3,:3].T @ live_obj[:3,:3]).magnitude()
+        intact = tested.get('success') is True and .008 <= travel <= .016 and error < .003 and tilt < .025
+        executor.event('handoff_grip_lift_probe',passed=intact,measured_lift_m=travel,error_m=error)
+        if not intact:
+            raise SkillFailure('composed_grasp_slipped',{'object':actor,'measured_lift_m':travel})
+        hand, measured = live_hand, live_obj
+        relation = np.linalg.solve(hand,measured)
+        executor.held_transforms[role] = relation
     nominal,_ = resolve_target(executor.geometry,target,actor)
     workpiece = spec['placement_geometry']['assets']['workpiece']
     free_yaw = workpiece.get('free_upright_yaw')
