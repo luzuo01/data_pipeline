@@ -445,13 +445,17 @@ def install():
                     xy=[(-half,-half),(half,-half),(half,half),(-half,half)]
                 elif collider.IsA(UsdGeom.Cylinder):
                     cylinder=UsdGeom.Cylinder(collider)
-                    if cylinder.GetAxisAttr().Get()!='Z':raise ValueError('Primitive proxy cylinders must be Z-up')
+                    axis = str(cylinder.GetAxisAttr().Get())
                     half=cylinder.GetHeightAttr().Get()/2
                     radius=cylinder.GetRadiusAttr().Get()/np.cos(np.pi/16.)
                     xy=[(radius*np.cos(a),radius*np.sin(a)) for a in np.arange(16)*np.pi/8.]
                 else:continue
                 count=len(xy)
                 points=[Gf.Vec3f(x,y,z) for z in (-half,half) for x,y in xy]
+                if collider.IsA(UsdGeom.Cylinder) and axis != 'Z':
+                    # Cyclic permutations preserve triangle winding in the collider's local frame.
+                    points = ([Gf.Vec3f(v[2],v[0],v[1]) for v in points] if axis == 'X' else
+                              [Gf.Vec3f(v[1],v[2],v[0]) for v in points])
                 faces=[(0,i+1,i) for i in range(1,count-1)]+[(count,count+i,count+i+1) for i in range(1,count-1)]
                 for i in range(count):
                     j=(i+1)%count
@@ -468,6 +472,8 @@ def install():
         roots=['/World/Table']
         if balance_scene(stage):
             roots.extend([balance_path,'/World/Objects/medicine_vial/entity'])
+        if os.environ.get('GENIE_COMPOSED_TABLETOP') == '1':
+            roots.append('/World/Objects')
         author_primitive_proxies(stage,roots)
         result=original_extract(self,*args,**kwargs)
         # The phone scene contains a 100 m photographic HDR enclosure. It has
@@ -501,6 +507,8 @@ def install():
         from server.motion_generator.motion_gen_reacher import MotionPlannerCfg
 
         world = omni.usd.get_context().get_stage().GetPrimAtPath('/World/Objects')
+        if world and os.environ.get('GENIE_COMPOSED_TABLETOP') == '1':
+            author_primitive_proxies(world.GetStage(), [str(world.GetPath())])
         object_meshes = sum(prim.IsA(UsdGeom.Mesh) and planner_collider(prim)
                             for prim in Usd.PrimRange(world)) if world else 0
         # Reserve space for scene obstacles and for refreshing a released object.

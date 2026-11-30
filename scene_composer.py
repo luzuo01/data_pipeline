@@ -581,7 +581,12 @@ def relocate(stage, metadata, source, support, rng, vary, task, robot_xy=None):
         if any(np.min(np.minimum(high, top) - np.maximum(low, bottom)) > .003
                for other, bottom, top in occupied if not (seated and {name,other}=={goal['workpiece'],goal['reference']})):
             raise ValueError(f"{name} initial bounding overlap")
-        occupied.append((name, low, high))
+        if composition and name == goal['reference']:
+            # Movable controls can be siblings of the fixed entity in the submitted USD.
+            fixture_low, fixture_high = world_bounds(stage, str(prim.GetPath()))
+            occupied.append((name, fixture_low, fixture_high))
+        else:
+            occupied.append((name, low, high))
         row.update(xyz=xyz.tolist(), xyzw=q)
         transforms[name] = {"translation_m": (xyz-original).tolist(), "quat_xyzw": q, "initial_box_gap_m": gap}
     return transforms, occupied
