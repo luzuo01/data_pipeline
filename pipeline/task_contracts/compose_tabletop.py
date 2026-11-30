@@ -358,21 +358,6 @@ def verify_relation(executor, params):
     return result['passed']
 
 
-def prepare_fixture_operation(executor):
-    if not ends_at_handoff(executor.spec) or executor.holding.get('operator'):
-        return
-    cache = executor.geometry.cache
-    if cache.get('fixture_approach_prepared'):
-        return
-    phase = {'name':'approach_fixture_from_free_posture', 'poses':[cache['approach_tcp'].tolist()],
-             'fixed_passive':True, 'settle':.35}
-    result = executor.robot.client.command_any({'command':'ProjectTabletopApproachPosture',
-                                                'mode':'return', 'phases':[phase]})
-    executor.event('unladen_posture_motion', result=result)
-    # A blocked return leaves the native task-space approach available to the skill.
-    cache['fixture_approach_prepared'] = result.get('success') is True
-
-
 def part_pose(robot, actor, path):
     root = robot.get_object_prim_path(actor).rsplit('/entity',1)[0]
     return robot.robot.get_prim_world_pose(root+'/'+path)
@@ -405,12 +390,6 @@ def track(executor):
     result = robot.client.command_any({'command':'ProjectTrackObjects','paths':paths,'devices':devices})
     if result.get('success') is not True or set(result.get('tracked',[]))!=set(paths):
         raise RuntimeError('Native tracking did not subscribe to the composition bindings')
-    if ends_at_handoff(spec):
-        # Remember only the robot configuration. Objects and device states continue in physics.
-        result = robot.client.command_any({'command':'ProjectTabletopApproachPosture','mode':'remember'})
-        if result.get('success') is not True:
-            raise RuntimeError('Failed to observe the initial unladen arm posture')
-        executor.geometry.cache['approach_tcp'] = robot.get_ee_pose(executor.arm('operator')).copy()
     if devices:
         # Publish the first measured state before a controller reads its input.
         robot.client.run_step(2)

@@ -1762,9 +1762,6 @@ class SkillExecutor:
                     from composed_skills import implementation
                     self.ops.note(self.robot,'model_snapshot_before_operation',
                                   snapshot=self.robot.client.command_any({'command':'ProjectKinematicSnapshot'}))
-                    if self.spec['composed_skills'][step['skill']].get('handoff'):
-                        from task_plugins import load
-                        load(self.spec['task_plugin']).prepare_fixture_operation(self)
                     implementation(step['skill']).execute(self,step['parameters'])
                     self.ops.note(self.robot,'model_snapshot_after_operation',
                                   snapshot=self.robot.client.command_any({'command':'ProjectKinematicSnapshot'}))

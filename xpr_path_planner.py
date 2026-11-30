@@ -294,53 +294,6 @@ def verify_joint_path(ui, motion, sampler, names, path):
     return bool(sampler.check_samples_feasibility(samples).all().item())
 
 
-def return_to_approach_posture(controller, config):
-    """Move the empty right arm to its measured pre-grasp branch in the current scene."""
-    ui = controller.ui_builder
-    motion = ui.get_curobo_motion(True)
-    ui.set_locked_joint_positions(True)
-    names = list(motion.planner.ik_solver.joint_names)
-    live, _ = motion._get_current_joint_state()
-    start = live.reorder(names).position[0].detach().cpu().numpy().copy()
-    if config['mode'] == 'remember':
-        controller._tabletop_approach_posture = dict(zip(names, start))
-        controller.data_to_send = {'success': True}
-        return
-    motion.set_obstacles()
-    saved = controller._tabletop_approach_posture
-    active = np.isin(names, ui.active_arm_joints['right'])
-    goal = np.where(active, [saved[n] for n in names], start)
-    sampler = motion.planner.graph_planner.sampling_strategy
-
-    def edge(a, b):
-        count = max(2, 1 + int(np.ceil(np.max(np.abs(a-b))/.20)))
-        points = np.linspace(a, b, count)
-        return points if verify_joint_path(ui, motion, sampler, names, points) else None
-
-    path = edge(start, goal)
-    if path is None:
-        # Try intermediate joint postures between the two measured branches.
-        rng = np.random.default_rng(194)
-        for scale in (.18, .4, .7):
-            for _ in range(24):
-                mid = start + rng.uniform(.15, .85)*(goal-start)
-                mid[active] += rng.uniform(-scale, scale, int(active.sum()))
-                mid = np.clip(mid, np.minimum(start, goal), np.maximum(start, goal))
-                first = edge(start, mid)
-                if first is None:
-                    continue
-                second = edge(mid, goal)
-                if second is not None:
-                    path = np.vstack((first, second[1:]))
-                    break
-            if path is not None:
-                break
-    if path is None:
-        controller.data_to_send = {'success': False, 'reason': 'no_free_joint_path'}
-        return
-    play(controller, config, motion, names, path)
-
-
 def remember_release(controller, plan_result, phase, start):
     """Keep the joint branch that was just verified for this empty-hand path."""
     controller._project_xpr_release = (
