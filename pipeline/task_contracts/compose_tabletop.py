@@ -275,7 +275,7 @@ def measured_carry_transform(executor, actor, role, target):
     return hand, measured, relation
 
 
-def align_handoff_hover(executor, actor, role, goal, commanded_tcp):
+def align_above_handoff(executor, actor, role, goal, commanded_tcp):
     # Correct the last commanded endpoint with the live object-space residual.
     # A shifted grip must pass the measured lift test before another command.
     for attempt in range(4):
@@ -284,7 +284,7 @@ def align_handoff_hover(executor, actor, role, goal, commanded_tcp):
         error = float(np.linalg.norm(delta))
         tilt = Rotation.from_matrix(goal[:3,:3].T @ actual[:3,:3]).magnitude()
         if error <= .009 or error > .06 or tilt > .12:
-            return
+            return commanded_tcp
         corrected = commanded_tcp.copy()
         corrected[:3,3] += delta * min(1.,.018/error)
         # Check each updated trajectory with attached collision geometry.
@@ -293,8 +293,9 @@ def align_handoff_hover(executor, actor, role, goal, commanded_tcp):
                        correction_m=(corrected[:3,3]-commanded_tcp[:3,3]).tolist(),
                        planned=result.get('success') is True)
         if result.get('success') is not True:
-            return
+            return commanded_tcp
         commanded_tcp = corrected
+    return commanded_tcp
 
 
 def move_held(executor, params):
@@ -305,6 +306,10 @@ def move_held(executor, params):
     arm = executor.arm(role)
     hand, measured, relation = measured_carry_transform(executor,actor,role,target)
     nominal,_ = resolve_target(executor.geometry,target,actor)
+    release_height = nominal[2,3]
+    if target == HANDOFF:
+        # Align while the held piece is clear of the support and can move laterally.
+        nominal[2,3] += .035
     workpiece = spec['placement_geometry']['assets']['workpiece']
     free_yaw = workpiece.get('free_upright_yaw')
     yaw_candidates = workpiece.get('upright_yaw_candidates_deg',[0])
@@ -371,8 +376,27 @@ def move_held(executor, params):
         goal = tcp @ relation
         goal[:3,:3] = Rotation.from_euler('z',yaw,degrees=True).as_matrix() @ nominal[:3,:3]
         executor.geometry.cache['composed_placement_yaw'] = yaw
-    if target == HANDOFF_HOVER:
-        align_handoff_hover(executor,actor,role,goal,tcp)
+    if target in (HANDOFF_HOVER,HANDOFF):
+        tcp = align_above_handoff(executor,actor,role,goal,tcp)
+    if target == HANDOFF:
+        measured = ops.pose(robot,actor)
+        if np.linalg.norm(goal[:3,3]-measured[:3,3])>.009:
+            raise SkillFailure('motion_or_tracking_failed',{'phase':'handoff_alignment_above_support'})
+        goal[2,3] = release_height
+        # Keep the corrected horizontal command during the final vertical move.
+        for _ in range(3):
+            remaining = measured[2,3] - release_height
+            if remaining < .003:
+                break
+            tcp = tcp.copy()
+            tcp[2,3] -= min(.04,remaining)
+            hand = robot.get_ee_pose(arm)
+            result = checked_path(robot,(hand,tcp),'handoff_vertical_setdown')
+            if result.get('success') is not True:
+                raise SkillFailure('motion_or_tracking_failed',{'phase':'handoff_vertical_setdown','native':result})
+            measured = ops.pose(robot,actor)
+            if np.linalg.norm(measured[:2,3]-goal[:2,3])>.009:
+                break
     actual = ops.pose(robot,actor)
     error = float(np.linalg.norm(goal[:3,3]-actual[:3,3]))
     tilt = float(Rotation.from_matrix(goal[:3,:3].T@actual[:3,:3]).magnitude())
