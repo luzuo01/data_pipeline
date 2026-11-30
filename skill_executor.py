@@ -46,6 +46,7 @@ class SkillExecutor:
         self.shape_grasp_probe_used=False
         self.events=self.folder/'skill-execution.jsonl';self.executed=[]
         self.max_wall_seconds=int(adapter.config.get('execution_budgets',{}).get('max_episode_execution_wall_s',2100))
+        self.max_wall_seconds += int(os.environ.get('GENIE_DEVICE_WAIT_ALLOWANCE_S',0))
         (self.folder/'budget-profile.json').write_text(json.dumps({'max_episode_execution_wall_s':self.max_wall_seconds,'max_model_plans':3,'api_wall_time_budget_s':900},indent=2))
         self.contact_exclusions=set()
         if spec['template']=='weigh_medicine_vial':

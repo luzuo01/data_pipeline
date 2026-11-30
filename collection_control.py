@@ -52,6 +52,17 @@ class CollectionDeferred(RuntimeError):
         self.details = details
 
 
+def device_wait_allowance(operations, descriptors):
+    """Allow wall time for simulated device clocks while camera capture is active."""
+    seconds = 0.
+    units = {'s':1., 'min':60., 'h':3600.}
+    for operation in operations:
+        criteria = descriptors[operation['skill']].get('criteria',{})
+        for name, value in operation.get('criteria',{}).items():
+            seconds += max(0.,float(value))*units.get(criteria.get(name,{}).get('unit'),0.)
+    return int(seconds*20)
+
+
 def execution_profile(physics_backend='cpu',slot='primary'):
  config=COLLECTION_SLOTS[slot]
  profile={'physics_backend':physics_backend,'planner_backend':'curobo_cuda','render_device':'cuda:0',
@@ -416,6 +427,16 @@ execute_task=task_module.execute_task
  left_block=(args.task=='insert_building_block' and
              scene['official_instruction']['gripper']['1']['side']=='left')
  composition=scene.get('project_composed_goal',{})
+ wait_allowance=0
+ if strict_frozen:
+  wait_allowance=previous.get('runner_limits_s',{}).get('device_wait_allowance',0)
+ elif composition.get('goal',{}).get('operations'):
+  from composed_skills import REGISTRY_FILE
+  descriptors=json.loads((source/REGISTRY_FILE).read_bytes())
+  wait_allowance=device_wait_allowance(composition['goal']['operations'],descriptors)
+ if wait_allowance:
+  values['GENIE_DEVICE_WAIT_ALLOWANCE_S']=str(wait_allowance)
+ episode_timeout=EPISODE_TIMEOUT_S+wait_allowance
  placement=composition.get('goal',{}).get('placement')
  checked_composition_pick=bool(placement=='on_fixture' or (placement and
                                composition.get('assets',{}).get('workpiece',{}).get('parts')))
@@ -434,7 +455,7 @@ execute_task=task_module.execute_task
  if args.task in ('weigh_medicine_vial','compose_tabletop') and os.environ.get('GENIE_BALANCE_FAST_WARMUP')=='1':values['GENIE_BALANCE_FAST_WARMUP']='1'
  if args.task=='compose_tabletop':values['GENIE_COMPOSED_TABLETOP']='1'
  for k,v in values.items():command+=['-e',f'{k}={v}']
- command+=['--entrypoint','/isaac-sim/python.sh',image_id,str(source/'run_collection_task.py'),'--task',task,'--scene',args.scene,'--run-times','1','--server-start-timeout','600','--render','--episode-timeout',str(EPISODE_TIMEOUT_S),
+ command+=['--entrypoint','/isaac-sim/python.sh',image_id,str(source/'run_collection_task.py'),'--task',task,'--scene',args.scene,'--run-times','1','--server-start-timeout','600','--render','--episode-timeout',str(episode_timeout),
            '--task-result-timeout',str(RECORDING_RESULT_TIMEOUT_S),'--report-dir',str(out)]
  receipt={'task':task,'scene':args.scene,'robot_id':args.robot_id,'execution_mode':args.execution_mode,'seed':seed,'physics_backend':args.physics_backend,'planner_backend':'curobo_cuda','renderer_backend':'cuda',
  'container':name,'image':IMAGE,'source_sha256':{f:hashlib.sha256((source/f).read_bytes()).hexdigest() for f in files},'task_loader_sha256':loader_sha256,'created_unix':time.time(),'accepted_success':False}
@@ -445,7 +466,7 @@ execute_task=task_module.execute_task
  receipt['isolated_recording']=private_recording
  if config.extra:receipt['isolated_robot_config']=robot_config_template
  if capacity:receipt['capacity_at_launch']=capacity
- receipt['runner_limits_s']={'episode':EPISODE_TIMEOUT_S,'recording_result':RECORDING_RESULT_TIMEOUT_S}
+ receipt['runner_limits_s']={'episode':episode_timeout,'recording_result':RECORDING_RESULT_TIMEOUT_S,'device_wait_allowance':wait_allowance}
  receipt['image_id']=image_id
  receipt['asset_release']=asset_identity
  receipt['initial_plan_sha256']=prepared['plan_sha256'] if args.prepared_plan else None

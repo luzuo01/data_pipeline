@@ -42,6 +42,15 @@ def observations(peak=.009, reset=True):
 
 
 class ComposedTabletopTest(unittest.TestCase):
+    def test_timed_operations_extend_capture_wall_budget(self):
+        from collection_control import device_wait_allowance
+
+        descriptors = {'timer':{'criteria':{'duration':{'unit':'min'},'depth':{'unit':'mm'}}}}
+        operation = {'skill':'timer','criteria':{'duration':3,'depth':5}}
+        self.assertEqual(device_wait_allowance([operation],descriptors),3600)
+        self.assertEqual(device_wait_allowance([operation,operation],descriptors),7200)
+        self.assertEqual(device_wait_allowance([],descriptors),0)
+
     def test_chinese_goal_binds_registered_asset_and_skill(self):
         api=Mock()
         api.request.return_value=({'choices':[{'message':{'content':json.dumps(goal())}}]},{'status':200})
