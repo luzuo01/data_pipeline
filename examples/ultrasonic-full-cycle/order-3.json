@@ -1,0 +1,11 @@
+{
+  "instruction": "用 G2 右臂把装有七枚金属样件的烧杯放到SB-5200DTD超声清洗仪网篮上，再执行设置并确认清洗时间、启动超声并等待清洗完成（minutes=3）",
+  "order": {
+    "layouts": 10,
+    "per_layout": 1,
+    "placement": "on_fixture",
+    "parameters": {
+      "minutes": 3
+    }
+  }
+}

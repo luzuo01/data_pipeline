@@ -1,0 +1,11 @@
+{
+  "name": "设置并确认清洗时间、启动超声并等待清洗完成",
+  "steps": [
+    {
+      "action": "clean_and_wait_for_expiry",
+      "criteria": {
+        "minutes": 1
+      }
+    }
+  ]
+}
