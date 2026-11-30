@@ -33,7 +33,7 @@
       ]
     ],
     "bindings": {
-      "set_confirm_start_timer_feedback": {
+      "operate_encoder_timer": {
         "prim": "rotor",
         "carriage": "carriage",
         "turn_joint": "KnobTurn",

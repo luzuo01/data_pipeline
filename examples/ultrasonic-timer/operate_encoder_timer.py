@@ -134,7 +134,7 @@ def panel_poses(fixture, point, direction, corners, distance, preferred=None):
     return result
 
 
-def contact(executor, object_name, point, direction, distance, label, allowed, *, read_angle=None, goal_angle=None, radius=None):
+def contact(executor, object_name, point, direction, distance, label, allowed, *, read_angle=None, goal_angle=None, radius=None, panel=None, minutes=None):
     from scipy.spatial.transform import Rotation
     from skill_executor import SkillFailure
     from task_plugins import load
@@ -206,6 +206,22 @@ def contact(executor, object_name, point, direction, distance, label, allowed, *
                     if result.get('success') is not True:
                         raise SkillFailure('CLEANER_PANEL_UNREACHABLE',{'phase':label+'_contact','native':result})
                 robot.client.run_step(18)
+                if panel is not None:
+                    # Reuse this collision-checked approach for both physical presses.
+                    # Observe the first pressed state and the intervening spring return.
+                    for phase, pose, down, active in (
+                            ('confirm', None, True, False),
+                            ('release', near, False, False),
+                            ('start', pressed, True, True)):
+                        if pose is not None:
+                            result = planner.checked_path(robot,(robot.get_ee_pose(arm),pose),phase)
+                            if result.get('success') is not True:
+                                raise SkillFailure('CLEANER_PANEL_UNREACHABLE',{'phase':phase,'native':result})
+                            robot.client.run_step(8)
+                        observed = panel()
+                        if (observed['confirmed'] != minutes or observed['pending'] is not None
+                                or observed['pressed'] != down or observed['running'] != active):
+                            raise SkillFailure('CLEANER_PRESS_NOT_OBSERVED',dict(phase=phase,**observed))
                 result = planner.checked_path(robot,(robot.get_ee_pose(arm),near,approach),label+'_withdraw')
                 if result.get('success') is not True:
                     raise SkillFailure('CLEANER_PANEL_UNREACHABLE',{'phase':label+'_withdraw','native':result})
@@ -247,6 +263,7 @@ def execute(executor, params):
     rest_tab = np.asarray(binding['turn_tab_m'])
     radial = rest_tab[1:] - center[1:]
     radius = float(np.linalg.norm(radial))
+    previous_cycle_s = 0.0
     for _ in range(2*int(target)+2):
         panel = state()
         if panel['pending']==target:
@@ -260,18 +277,24 @@ def execute(executor, params):
         # The declared tab point is on the negative tangent face in the home position.
         tangent = np.r_[0.,rotation @ np.array([1.,0.])]
         goal_angle = origin - min(int(target),(panel['pending'] or 0)+1)*DETENT
+        t0 = sample()['sim_time']
+        a0 = panel['angle_rad']
+        executor.robot.client.run_step(18)
+        latest = sample()
+        velocity = (latest['devices'][str(index)]['angle_rad']-a0)/(latest['sim_time']-t0)
+        if (panel['pending'] or 0)+1 == target:
+            # Keep the predicted free rotation inside the target encoder bin while
+            # travelling to the button. Reserve a quarter-bin margin on both sides.
+            goal_angle -= np.clip(velocity * previous_cycle_s, -DETENT/4, DETENT/4)
         contact(executor,reference,tab,tangent,radius*DETENT*1.5,
                 'turn_timer',[binding['prim']],read_angle=lambda: state()['angle_rad'],
                 goal_angle=goal_angle,radius=radius)
         executor.robot.client.run_step(15)
+        previous_cycle_s = sample()['sim_time']-t0
     if state()['pending']!=target:
         raise SkillFailure('CLEANER_DIAL_NOT_SET',state())
-    for phase in ('confirm','start'):
-        contact(executor,reference,binding['press_face_m'],[1,0,0],.005,phase,[binding['prim']])
-        executor.robot.client.run_step(12)
-        panel = state()
-        if panel['confirmed']!=target or panel['pending'] is not None or panel['pressed'] or panel['running']!=(phase=='start'):
-            raise SkillFailure('CLEANER_PRESS_NOT_OBSERVED',dict(phase=phase,**panel))
+    contact(executor,reference,binding['press_face_m'],[1,0,0],.005,'press_timer',[binding['prim']],
+            panel=state,minutes=target)
     end = executor.state()['sim_time']
     executor.event('composed_operation_window',operation=index,start_s=start,end_s=end)
     rows = [json.loads(line) for line in trace.read_bytes().splitlines()]

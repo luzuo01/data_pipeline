@@ -1,5 +1,5 @@
 {
-  "id": "set_confirm_start_timer_feedback",
+  "id": "operate_encoder_timer",
   "description": "Set timer, confirm in standby, allow return, then start",
   "part_kind": "rotary_press_cleaner_panel",
   "asset_role": "reference",
