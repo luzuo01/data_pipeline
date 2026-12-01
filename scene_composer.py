@@ -23,12 +23,15 @@ def save_json(path, data):
     Path(path).write_text(json.dumps(data, ensure_ascii=False, indent=2, allow_nan=False), encoding="utf-8")
 
 
-def world_bounds(stage, path, *, local=False):
+def world_bounds(stage, path, *, local=False, collision=False):
     from pxr import Usd, UsdGeom
     prim = stage.GetPrimAtPath(path)
     if not prim:
         raise ValueError(f"Missing scene prim {path}")
-    cache = UsdGeom.BBoxCache(Usd.TimeCode.Default(), ["default", "render", "proxy"])
+    purposes = ["default", "render", "proxy"]
+    if collision:
+        purposes.append("guide")
+    cache = UsdGeom.BBoxCache(Usd.TimeCode.Default(), purposes)
     bounds = (cache.ComputeUntransformedBound(prim) if local else cache.ComputeWorldBound(prim)).ComputeAlignedRange()
     lower, upper = np.asarray(bounds.GetMin()), np.asarray(bounds.GetMax())
     if bounds.IsEmpty() or not np.isfinite([lower, upper]).all() or (upper < lower).any():
@@ -521,6 +524,31 @@ def free_tabletop_offset(low, high, plane, occupied, clearance=.035, robot_xy=No
     return offset
 
 
+def fixture_working_yaw(stage, prim, composition, xyz, robot_xy):
+    """Face the declared interaction sites toward the base across a full fixture cycle."""
+    from pxr import UsdGeom
+    reference = composition['assets']['reference']
+    handoff = reference.get('placement_slot', {}).get('handoff_site_m')
+    if handoff is None:
+        return 0.
+    points = [np.asarray(handoff[:2])]
+    xforms = UsdGeom.XformCache()
+    for operation in composition['goal']['operations']:
+        binding = reference.get('parts', {}).get(operation['part'], {})
+        if 'prim' in binding:
+            part = prim.GetPrimAtPath(binding['prim'])
+            relative, _ = xforms.ComputeRelativeTransform(part, prim)
+            points.append(np.asarray(relative.ExtractTranslation())[:2])
+    # For each approach ray minimise the worst horizontal reach, retaining
+    # independent order-seeded variation around this feasible working side.
+    yaw = np.linspace(-np.pi, np.pi, 72, endpoint=False)
+    x, y = np.asarray(points).T
+    c, s = np.cos(yaw)[:,None], np.sin(yaw)[:,None]
+    dx, dy = xyz[:2] - robot_xy
+    reach = (dx + c*x - s*y)**2 + (dy + s*x + c*y)**2
+    return float(yaw[np.argmin(reach.max(axis=1))])
+
+
 def relocate(stage, metadata, source, support, rng, vary, task, robot_xy=None):
     transforms = {}
     height = support["height_m"] - source["height_m"]
@@ -543,17 +571,20 @@ def relocate(stage, metadata, source, support, rng, vary, task, robot_xy=None):
         original = xyz.copy()
         xyz[2] += height
         fixed = goal and 'fixed_reference_xy_m' in goal and name == goal['reference']
+        prim = stage.GetPrimAtPath("/World/Objects/" + name)
         if vary and not fixed:
             delta = rng.uniform(-radius, radius, 2)
             xyz[:2] += delta
-            angles = Rotation.from_rotvec([0, 0, float(rng.uniform(-yaw, yaw))]) * angles
+            offset_yaw = float(rng.uniform(-yaw, yaw))
+            if robot_xy is not None and goal and name == goal['reference']:
+                offset_yaw += fixture_working_yaw(stage, prim, composition, xyz, robot_xy)
+            angles = Rotation.from_rotvec([0, 0, offset_yaw]) * angles
         if seated and name==goal['workpiece']:
             reference = metadata['layout'][goal['reference']]
             angles = Rotation.from_quat(reference['xyzw'])
             offset = composition['assets']['reference']['placement_slot']['origin_m']
             xyz = np.asarray(reference['xyz']) + angles.apply(offset)
         q = angles.as_quat().tolist()
-        prim = stage.GetPrimAtPath("/World/Objects/" + name)
         set_pose(prim, xyz, q)
         low, high = world_bounds(stage, str(prim.GetPath()) + "/entity")
         if composition and not seated and name == goal['workpiece']:
@@ -570,7 +601,7 @@ def relocate(stage, metadata, source, support, rng, vary, task, robot_xy=None):
             if 'surface_m' in profile['placement_slot']:
                 feature = profile['annotations']['feature']
                 support_path = '/World/Objects/' + goal['reference'] + '/' + feature
-                _, top = world_bounds(stage, support_path)
+                _, top = world_bounds(stage, support_path, collision=True)
                 supporting_height = top[2]
             else:
                 # Older profiles describe the supported actor origin in fixture coordinates.

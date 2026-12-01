@@ -152,6 +152,23 @@ class Intake(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, 'No supported'):
             free_tabletop_offset(low, high, np.array([lo[:2], hi[:2]]), fixtures)
 
+    def test_layout_orients_fixture_handoff_and_control_toward_robot(self):
+        import numpy as np
+        from pxr import Usd, UsdGeom
+        from scene_composer import fixture_working_yaw
+        from scipy.spatial.transform import Rotation
+        stage = Usd.Stage.CreateInMemory()
+        fixture = UsdGeom.Xform.Define(stage, '/Fixture')
+        knob = UsdGeom.Xform.Define(stage, '/Fixture/knob')
+        knob.AddTranslateOp().Set((.07,-.133,.048))
+        profile = {'placement_slot':{'handoff_site_m':[.27,.023,0]},'parts':{'control':{'prim':'knob'}}}
+        composition = {'assets':{'reference':profile},'goal':{'operations':[{'part':'control'}]}}
+        robot = np.array([-.6,.1])
+        yaw = fixture_working_yaw(stage,fixture.GetPrim(),composition,np.zeros(3),robot)
+        sites = np.array([[.07,-.133,0],[.27,.023,0]])
+        distances = np.linalg.norm(Rotation.from_rotvec([0,0,yaw]).apply(sites)[:,:2]-robot,axis=1)
+        self.assertTrue((distances < np.linalg.norm(robot)).all())
+
     def test_pickup_is_staged_on_robot_side_of_wide_obstacle(self):
         import numpy as np
         from scene_composer import free_tabletop_offset

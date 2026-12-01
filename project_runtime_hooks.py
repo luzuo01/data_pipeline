@@ -429,7 +429,12 @@ def install():
 
     def planner_collider(prim):
         marker=prim.GetAttribute('chemlab:plannerCollider')
-        return prim.HasAPI(UsdPhysics.CollisionAPI) or bool(marker and marker.Get())
+        enabled = prim.HasAPI(UsdPhysics.CollisionAPI) and UsdPhysics.CollisionAPI(prim).GetCollisionEnabledAttr().Get() is not False
+        return enabled or bool(marker and marker.Get())
+
+    physical_roots = set()
+    def registered_physics_path(path):
+        return any(path == prefix or path.startswith(prefix+'/') for prefix in physical_roots)
 
     def author_primitive_proxies(stage, roots):
         for path in roots:
@@ -475,6 +480,16 @@ def install():
         if os.environ.get('GENIE_COMPOSED_TABLETOP') == '1':
             roots.append('/World/Objects')
         author_primitive_proxies(stage,roots)
+        physical_roots.clear()
+        objects = stage.GetPrimAtPath('/World/Objects')
+        if objects and os.environ.get('GENIE_COMPOSED_TABLETOP') == '1':
+            for asset in objects.GetChildren():
+                if not asset.GetName().startswith('equip_'):
+                    continue
+                colliders = [p for p in Usd.PrimRange(asset) if p.HasAPI(UsdPhysics.CollisionAPI)
+                             and planner_collider(p)]
+                if colliders and all(p.IsA(UsdGeom.Mesh) or p.GetChild('PlannerCollider') for p in colliders):
+                    physical_roots.add(str(asset.GetPath()))
         result=original_extract(self,*args,**kwargs)
         # The phone scene contains a 100 m photographic HDR enclosure. It has
         # no PhysX CollisionAPI, but the USD mesh parser registers it as a solid
@@ -484,11 +499,12 @@ def install():
         for path in list(CuroboMotion.cached_obstacle_info):
             hdr=path.startswith('/World/hdr_backdrop/')
             chemlab=path.startswith(balance_path+'/') and balance_scene(stage)
-            if not (hdr or chemlab):continue
+            registered = registered_physics_path(path)
+            if not (hdr or chemlab or registered):continue
             prim=stage.GetPrimAtPath(path)
             if not prim:raise RuntimeError('Missing render prim during collision audit: '+path)
             enabled=prim.HasAPI(UsdPhysics.CollisionAPI) and UsdPhysics.CollisionAPI(prim).GetCollisionEnabledAttr().Get() is not False
-            if enabled or (chemlab and planner_collider(prim)):continue
+            if enabled or ((registered or chemlab) and planner_collider(prim)):continue
             reason='render_only_hdr_backdrop_without_enabled_physical_collision' if hdr else 'chemlab_visual_mesh_without_physical_collision'
             excluded.append({'path':path,'reason':reason})
             CuroboMotion.cached_obstacle_info.pop(path)
@@ -847,7 +863,7 @@ def install():
     original_add=CuroboMotion.add_obstacle_from_prim_path
     def add_obstacle(self,prim_path,usd_path):
         stage=omni.usd.get_context().get_stage()
-        if prim_path.startswith(balance_path) and balance_scene(stage):
+        if registered_physics_path(prim_path) or (prim_path.startswith(balance_path) and balance_scene(stage)):
             root=stage.GetPrimAtPath(prim_path)
             return sum(original_add(self,str(prim.GetPath()),None) for prim in Usd.PrimRange(root)
                        if prim.IsA(UsdGeom.Mesh) and planner_collider(prim)) if root else 0
@@ -906,7 +922,16 @@ def install():
     def attach(self,prim_paths,link_name='attached_object',ee_position=[0,0,0],ee_rotation=[1,0,0,0]):
         if os.environ.get('GENIE_COMPOSED_TABLETOP')=='1':
             stage=omni.usd.get_context().get_stage()
-            selected=[Sdf.Path(path) for path in prim_paths]
+            selected=[]
+            for path in prim_paths:
+                if registered_physics_path(path):
+                    root=stage.GetPrimAtPath(path)
+                    while root and registered_physics_path(str(root.GetParent().GetPath())) and not root.HasAPI(UsdPhysics.RigidBodyAPI):
+                        root = root.GetParent()
+                    if root:
+                        selected.extend(p.GetPath() for p in Usd.PrimRange(root) if p.IsA(UsdGeom.Mesh) and planner_collider(p))
+                else:
+                    selected.append(Sdf.Path(path))
             actor_roots={str(path).split('/')[3] for path in selected if str(path).startswith('/World/Objects/')}
             for actor in actor_roots:
                 root=stage.GetPrimAtPath('/World/Objects/'+actor)
