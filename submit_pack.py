@@ -35,6 +35,10 @@ def main():
         for asset in json.loads((args.folder/'assets.json').read_bytes()):
             model = args.folder/asset.pop('filename')
             asset['model'] = {'filename':model.name, 'content':base64.b64encode(model.read_bytes()).decode()}
+            for filename in asset.pop('texture_files', []):
+                if Path(filename).name != filename or filename in ('.','..'):
+                    raise ValueError('模型贴图需要单层文件名')
+                asset['model'].setdefault('textures',{})[filename] = base64.b64encode((args.folder/filename).read_bytes()).decode()
             refs[asset['role']] = post(args.url,'production/assets',asset)['asset_id']
         recipe = json.loads((args.folder/'recipe.json').read_bytes())
         refs['skill'] = post(args.url,'production/skills',recipe)['version']

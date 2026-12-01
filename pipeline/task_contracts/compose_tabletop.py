@@ -179,7 +179,9 @@ def resolve_target(geometry, reference, obj):
 
 def handoff_target(spec, fixture):
     pose = fixture.copy()
-    pose[:3,3] += fixture[:3,:3] @ [0.,-.235,0.]
+    slot = spec['placement_geometry']['assets']['reference'].get('placement_slot',{})
+    offset = slot.get('handoff_site_m',[0.,-.235,0.])
+    pose[:3,3] += fixture[:3,:3] @ offset
     pose[2,3] = spec['support']['height_m']-local_box(spec,spec['bindings']['workpiece'])[:,2].min()
     return pose
 

@@ -162,7 +162,7 @@ def fixture_slot(actor, reference, operations=()):
     def geometry(asset):
         stage=Usd.Stage.Open(asset['source_usd'])
         root=stage.GetDefaultPrim()
-        cache=UsdGeom.BBoxCache(0,[UsdGeom.Tokens.default_,UsdGeom.Tokens.proxy,UsdGeom.Tokens.render])
+        cache=UsdGeom.BBoxCache(0,[UsdGeom.Tokens.default_,UsdGeom.Tokens.proxy,UsdGeom.Tokens.render,UsdGeom.Tokens.guide])
         def box(prim):
             bounds=cache.ComputeWorldBound(prim).ComputeAlignedRange()
             return np.asarray([bounds.GetMin(),bounds.GetMax()])
@@ -182,6 +182,8 @@ def fixture_slot(actor, reference, operations=()):
     body=actor_box(actor_stage.GetDefaultPrim().GetChild('entity'))
     z=surface[1,2]-tool[:,0,2].min()
     foot=tool[tool[:,0,2]+z < surface[1,2]+.001]
+    if not len(foot):
+        raise unsupported('Empty collision footprint for basket support','FIXTURE_GEOMETRY_MISSING')
     foot_low,foot_high=foot[:,0,:2].min(axis=0),foot[:,1,:2].max(axis=0)
     span=foot_high-foot_low
     if np.any(span<=0):

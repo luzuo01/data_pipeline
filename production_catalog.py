@@ -180,6 +180,10 @@ class Catalog:
                 or profile['usd']!=f'objects/chemlab/{version}/Aligned.usda'
                 or digest(path.with_name('Aligned.usda'))!=profile['native_sha256']):
             raise gap('ASSET_VERSION_CHANGED','已登记的器材文件或部件标注发生变化')
+        for name, expected in profile.get('texture_sha256', {}).items():
+            texture = path.with_name(name)
+            if not texture.is_file() or digest(texture)!=expected:
+                raise gap('ASSET_VERSION_CHANGED','已登记的器材贴图发生变化')
         return profile
 
     def compile(self, order, instruction):

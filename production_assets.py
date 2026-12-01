@@ -1,6 +1,8 @@
 """Inspect a self-contained USD and bind selected geometry to manipulation roles."""
 import base64
 import binascii
+import math
+import re
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
@@ -9,7 +11,7 @@ from production_catalog import gap, identifier, json_bytes, label, obj, publish
 
 def read_model(data, folder):
     from pxr import Gf, Sdf, Usd, UsdGeom, UsdPhysics
-    obj(data, ['filename', 'content'])
+    obj(data, ['filename', 'content'], ['textures'])
     suffix = Path(str(data['filename'])).suffix.lower()
     if suffix not in ('.usd', '.usdc', '.usda') or not isinstance(data['content'], str):
         raise ValueError('请选择独立的 USD、USDA 或 USDC 文件')
@@ -17,6 +19,16 @@ def read_model(data, folder):
         raw = base64.b64decode(data['content'], validate=True)
     except (ValueError, binascii.Error) as exc:
         raise ValueError('模型编码无效') from exc
+    textures = data.get('textures', {})
+    if not isinstance(textures, dict):
+        raise ValueError('模型贴图需要按文件名登记')
+    for name, encoded in textures.items():
+        if not re.fullmatch(r'[a-zA-Z0-9_-]+\.png',name):
+            raise ValueError('贴图名称须为单层 PNG 文件名')
+        image = base64.b64decode(encoded,validate=True)
+        if not image.startswith(b'\x89PNG\r\n\x1a\n'):
+            raise ValueError('无效 PNG 贴图')
+        (Path(folder)/name).write_bytes(image)
     file = Path(folder) / ('model' + suffix)
     file.write_bytes(raw)
     try:
@@ -25,7 +37,10 @@ def read_model(data, folder):
             raise ValueError('无法读取 USD')
         # Inspect the single layer before opening a composed stage or resolving paths.
         serialized = layer.ExportToString()
-        if layer.GetCompositionAssetDependencies() or '@' in serialized or any(
+        without_textures = serialized
+        for name in textures:
+            without_textures = without_textures.replace('@'+name+'@','')
+        if layer.GetCompositionAssetDependencies() or '@' in without_textures or any(
                 word in serialized.lower() for word in ('omniscripting', 'pythonscripting', 'omni:graph', 'omnigraph', 'ogn:')):
             raise ValueError('请提供自包含的几何与物理模型，带外部依赖的 USD 请先打平')
         stage = Usd.Stage.Open(layer)
@@ -37,6 +52,7 @@ def read_model(data, folder):
         if UsdGeom.Xformable(root).GetLocalTransformation() != Gf.Matrix4d(1):
             raise ValueError('请先烘焙模型根变换')
         cache = UsdGeom.BBoxCache(0, [UsdGeom.Tokens.default_, UsdGeom.Tokens.render, UsdGeom.Tokens.proxy])
+        collision_cache = UsdGeom.BBoxCache(0, [UsdGeom.Tokens.default_, UsdGeom.Tokens.render, UsdGeom.Tokens.proxy, UsdGeom.Tokens.guide])
         prims = {}
         for prim in Usd.PrimRange(root):
             if prim == root:
@@ -45,7 +61,7 @@ def read_model(data, folder):
             row = {'type': prim.GetTypeName(), 'body': prim.HasAPI(UsdPhysics.RigidBodyAPI),
                    'collision': prim.HasAPI(UsdPhysics.CollisionAPI)}
             if prim.IsA(UsdGeom.Boundable) or prim.IsA(UsdGeom.Xform):
-                bounds = cache.ComputeWorldBound(prim).ComputeAlignedRange()
+                bounds = (collision_cache if row["collision"] else cache).ComputeWorldBound(prim).ComputeAlignedRange()
                 if not bounds.IsEmpty():
                     row.update(lower=list(bounds.GetMin()), upper=list(bounds.GetMax()))
             prims[key] = row
@@ -106,7 +122,7 @@ def register(catalog, data, *, legacy=None):
     from install_chemlab_assets import bounds, register as native_register
     obj(data, ['model', 'name', 'role', 'body', 'feature'],
         ['actuator', 'joint','slider','build_colliders','body_mass_kg','bindings','placement_inner_bounds_xy_m',
-         'payload_parts','free_upright_yaw'])
+         'payload_parts','free_upright_yaw','handoff_site'])
     name = label(data['name'])
     role = data['role']
     if role not in ('workpiece', 'reference'):
@@ -158,6 +174,15 @@ def register(catalog, data, *, legacy=None):
         else:
             spans = [b-a for a,b in zip(box['lower'],box['upper'])]
             profile['grasp'] = {'profile': 'topdown_box', 'axis': max(range(3),key=spans.__getitem__), 'offset_m': center}
+        if 'handoff_site' in data:
+            site = data['handoff_site']
+            if role != 'reference' or site not in prims or not site.startswith(body+'/'):
+                raise ValueError('交接位必须绑定到设备主体内的参考点')
+            transform = UsdGeom.Xformable(root.GetPrimAtPath(site)).ComputeLocalToWorldTransform(0)
+            xyz = list(transform.ExtractTranslation())
+            if not all(math.isfinite(v) for v in xyz):
+                raise ValueError('交接位坐标无效')
+            profile['placement_slot']['handoff_site_m'] = xyz
         if 'free_upright_yaw' in data:
             if role != 'workpiece' or type(data['free_upright_yaw']) is not bool:
                 raise ValueError('仅可为工件指定是否允许自由选择直立朝向')
@@ -242,13 +267,23 @@ def register(catalog, data, *, legacy=None):
                     profile[key]=legacy[key]
             profile['annotations']['registered_source']=legacy['asset_id']
         normalized = Path(tmp)/'normalized.usda'
-        stage.Export(str(normalized), addSourceFileComment=False)
+        texture_files = {name:(Path(tmp)/name).read_bytes() for name in data['model'].get('textures',{})}
+        if texture_files:
+            from pxr import UsdUtils
+            flat = stage.Flatten(False)
+            UsdUtils.ModifyAssetPaths(flat, lambda path: Path(path).name if Path(path).name in texture_files else path)
+            flat.Export(str(normalized))
+            profile['texture_sha256'] = {name:hashlib.sha256(image).hexdigest() for name,image in texture_files.items()}
+        else:
+            stage.Export(str(normalized), addSourceFileComment=False)
         profile['native_sha256'] = hashlib.sha256(normalized.read_bytes()).hexdigest()
         version = identifier('equip_', profile)
         profile.update(asset_id=version, usd=f'objects/chemlab/{version}/Aligned.usda')
         staging = Path(tmp)/'export'
         folder = staging/'objects/chemlab'/version
         folder.mkdir(parents=True)
+        for filename, image in texture_files.items():
+            (folder/filename).write_bytes(image)
         (folder/'Aligned.usda').write_bytes(normalized.read_bytes())
         from pxr import Usd
         exported = Usd.Stage.Open(str(folder/'Aligned.usda'))
