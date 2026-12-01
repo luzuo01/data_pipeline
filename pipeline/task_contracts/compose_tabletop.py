@@ -320,7 +320,10 @@ def move_held(executor, params):
         current_yaw = float(np.rad2deg(np.arctan2(delta[1,0],delta[0,0])))
         yaw_candidates = [current_yaw+d for d in (0.,90.,120.,60.,-90.,-120.,-60.,180.)]
     if target in (PLACE,HANDOFF):
-        yaw_candidates=[executor.geometry.cache.get('composed_placement_yaw',0)]
+        selected_yaw = executor.geometry.cache.get('composed_placement_yaw',0)
+        yaw_candidates = [selected_yaw]
+        if free_yaw and target == PLACE:
+            yaw_candidates.extend(selected_yaw+d for d in (90.,-90.,45.,-45.,180.))
     phase = 'composed_place_descent' if target in (PLACE,HANDOFF) else 'composed_transfer'
     fixture = ops.pose(robot,spec['bindings']['reference']) if target==APPROACH and (
         spec['placement_geometry']['goal']['placement']=='on_fixture') else None
@@ -340,6 +343,13 @@ def move_held(executor, params):
                 routes=((hand,staging,tcp),)
             else:
                 routes=((hand,tcp),) if target in (PLACE,HANDOFF) else ((hand,tcp),(hand,staging,tcp))
+            if free_yaw and target == PLACE:
+                native_candidates.append(tcp)
+                if yaw != selected_yaw:
+                    # Reorient above the rim before lowering a loaded, upright cup.
+                    hover = tcp.copy()
+                    hover[2,3] = max(hand[2,3],tcp[2,3])
+                    routes = ((hand,hover,tcp),)
             if free_yaw and target in (APPROACH,HANDOFF_HOVER):
                 native_candidates.append(tcp)
                 lift = hand.copy()

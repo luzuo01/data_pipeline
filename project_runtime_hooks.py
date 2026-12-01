@@ -937,6 +937,24 @@ def install():
                 root=stage.GetPrimAtPath('/World/Objects/'+actor)
                 if not root:continue
                 linked=set()
+                tracked = getattr(_controller, '_project_track_paths', {})
+                body = root.GetChild('entity')
+                if body and tracked.get('composed_actor') == str(body.GetPath()):
+                    contents = [value for key,value in tracked.items() if key.startswith('payload') and key[7:].isdigit()]
+                    if contents:
+                        bounds = UsdGeom.BBoxCache(0,['default','render','proxy','guide'])
+                        volume = bounds.ComputeUntransformedBound(body).ComputeAlignedRange()
+                        position, quaternion = _controller._get_object_pose(str(body.GetPath()))
+                        orientation = Rotation.from_quat(to_numpy(quaternion)[[1,2,3,0]])
+                        for path in contents:
+                            item = stage.GetPrimAtPath(path)
+                            if not item or not item.GetPath().HasPrefix(root.GetPath()) or not item.HasAPI(UsdPhysics.RigidBodyAPI):
+                                raise ValueError('Invalid tracked cargo body: '+path)
+                            center, _ = _controller._get_object_pose(path)
+                            local = orientation.inv().apply(to_numpy(center)-to_numpy(position))
+                            if not volume.Contains(Gf.Vec3d(*map(float,local))):
+                                raise ValueError('Tracked cargo left the carried workpiece: '+path)
+                            linked.add(path)
                 for prim in Usd.PrimRange(root):
                     if not prim.IsA(UsdPhysics.Joint):continue
                     joint=UsdPhysics.Joint(prim)
@@ -948,8 +966,7 @@ def install():
                     body=stage.GetPrimAtPath(path)
                     if not body or not body.HasAPI(UsdPhysics.RigidBodyAPI):continue
                     selected.extend(p.GetPath() for p in Usd.PrimRange(body) if p.IsA(UsdGeom.Mesh)
-                                    and p.HasAPI(UsdPhysics.CollisionAPI)
-                                    and UsdPhysics.CollisionAPI(p).GetCollisionEnabledAttr().Get() is not False)
+                                    and planner_collider(p))
             prim_paths=list(dict.fromkeys(str(path) for path in selected))
         # Contact planning may exclude this mesh. Reintroduce its geometry for
         # the attachment manager to fit; the manager then disables its world
