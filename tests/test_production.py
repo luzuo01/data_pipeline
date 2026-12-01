@@ -168,6 +168,13 @@ class Intake(unittest.TestCase):
         sites = np.array([[.07,-.133,0],[.27,.023,0]])
         distances = np.linalg.norm(Rotation.from_rotvec([0,0,yaw]).apply(sites)[:,:2]-robot,axis=1)
         self.assertTrue((distances < np.linalg.norm(robot)).all())
+        UsdGeom.Xform.Define(stage,'/Fixture/knob/face').AddTranslateOp().Set((0,-.007,0))
+        profile['parts']['control']['contact_site'] = 'knob/face'
+        yaw = fixture_working_yaw(stage,fixture.GetPrim(),composition,np.zeros(3),robot)
+        rotation = Rotation.from_rotvec([0,0,yaw])
+        face = rotation.apply([.07,-.14,.048])[:2]
+        outward = rotation.apply([0,-1,0])[:2]
+        self.assertGreater(outward@(robot-face)/np.linalg.norm(robot-face),np.cos(np.deg2rad(18.)))
 
     def test_pickup_is_staged_on_robot_side_of_wide_obstacle(self):
         import numpy as np

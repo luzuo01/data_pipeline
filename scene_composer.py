@@ -524,6 +524,23 @@ def free_tabletop_offset(low, high, plane, occupied, clearance=.035, robot_xy=No
     return offset
 
 
+def fixture_contacts(prim, composition):
+    from pxr import UsdGeom
+    reference = composition['assets']['reference']
+    xforms = UsdGeom.XformCache()
+    for operation in composition['goal']['operations']:
+        binding = reference.get('parts', {}).get(operation['part'], {})
+        if not binding.get('contact_site'):
+            continue
+        part = prim.GetPrimAtPath(binding['prim'])
+        site = prim.GetPrimAtPath(binding['contact_site'])
+        if not (part and site):
+            continue
+        point = np.asarray(xforms.ComputeRelativeTransform(site, prim)[0].ExtractTranslation())
+        hub = np.asarray(xforms.ComputeRelativeTransform(part, prim)[0].ExtractTranslation())
+        yield point, point[:2]-hub[:2]
+
+
 def fixture_working_yaw(stage, prim, composition, xyz, robot_xy):
     """Face the declared interaction sites toward the base across a full fixture cycle."""
     from pxr import UsdGeom
@@ -546,7 +563,22 @@ def fixture_working_yaw(stage, prim, composition, xyz, robot_xy):
     c, s = np.cos(yaw)[:,None], np.sin(yaw)[:,None]
     dx, dy = xyz[:2] - robot_xy
     reach = (dx + c*x - s*y)**2 + (dy + s*x + c*y)**2
-    return float(yaw[np.argmin(reach.max(axis=1))])
+    score = reach.max(axis=1)
+    for site, outward in fixture_contacts(prim, composition):
+        length = np.linalg.norm(outward)
+        if length < 1e-6:
+            continue
+        # The fingers need clearance in front of the control. A short reach
+        # to the back or side of its panel is insufficient for a press.
+        offset = np.column_stack((c[:,0]*outward[0]-s[:,0]*outward[1],
+                                  s[:,0]*outward[0]+c[:,0]*outward[1])) / length
+        wrist_side = robot_xy - xyz[:2] - np.column_stack((c[:,0]*site[0]-s[:,0]*site[1],
+                                                          s[:,0]*site[0]+c[:,0]*site[1]))
+        facing = (offset*wrist_side).sum(axis=1) / np.maximum(np.linalg.norm(wrist_side,axis=1),1e-9)
+        score = np.where(facing >= np.cos(np.deg2rad(18.)),score,np.inf)
+    if not np.isfinite(score).any():
+        raise ValueError('No fixture orientation exposes its operating faces toward the robot')
+    return float(yaw[np.argmin(score)])
 
 
 def relocate(stage, metadata, source, support, rng, vary, task, robot_xy=None):
@@ -720,7 +752,12 @@ def compile_scene(task, source_id, adapter, workspace, *, mode, seed, variation=
                 surface = composition['reference']['placement_slot'].get('surface_m')
                 grip = composition['workpiece']['grasp'].get('offset_m')
                 if surface and grip and surface[2] > grip[2]:
-                    support = adjust_work_surface(stage,support,support['height_m']-(surface[2]-grip[2]))
+                    drop = surface[2]-grip[2]
+                    config = metadata['project_composed_goal']
+                    fixture = stage.GetPrimAtPath('/World/Objects/'+config['goal']['reference'])
+                    for point, _ in fixture_contacts(fixture, config):
+                        drop = min(drop,max(0.,point[2]))
+                    support = adjust_work_surface(stage,support,support['height_m']-drop)
         if not stage.GetPrimAtPath(support["prim"]):
             raise ValueError("Background replacement requires an independent support asset")
         if background and support_asset and stage.GetPrimAtPath(SOURCE_PHONE_PLANE):
