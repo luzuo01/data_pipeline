@@ -43,6 +43,38 @@ class RobotAdapter:
 class G2ParallelAdapter(RobotAdapter):
     robot_ids=frozenset({'g2crsb90d'})
 
+    def shoulder_in_base(self, arm, joints):
+        """Locate the operating shoulder for the initial torso posture in the calibrated URDF."""
+        import xml.etree.ElementTree as ET
+        import numpy as np
+        from scipy.spatial.transform import Rotation
+
+        side = {'left':'l', 'right':'r'}[arm]
+        path = Path(__file__).with_name('runtime_inputs')/'G2_crsB_90D_from_usd_calibrated_v2.urdf'
+        incoming = {j.find('child').get('link'):j for j in ET.parse(path).getroot().findall('joint')}
+        link = f'arm_{side}_link2'
+        chain = []
+        while link in incoming:
+            joint = incoming[link]
+            chain.append(joint)
+            link = joint.find('parent').get('link')
+        transform = np.eye(4)
+        for joint in reversed(chain):
+            origin = joint.find('origin')
+            local = np.eye(4)
+            if origin is not None:
+                local[:3,3] = np.fromstring(origin.get('xyz','0 0 0'), sep=' ')
+                local[:3,:3] = Rotation.from_euler('xyz', np.fromstring(origin.get('rpy','0 0 0'), sep=' ')).as_matrix()
+            transform = transform @ local
+            if joint.get('type') != 'fixed':
+                axis = np.fromstring(joint.find('axis').get('xyz'), sep=' ')
+                displacement = axis*joints.get(joint.get('name'), 0.)
+                if joint.get('type') == 'prismatic':
+                    transform[:3,3] += transform[:3,:3] @ displacement
+                else:
+                    transform[:3,:3] = transform[:3,:3] @ Rotation.from_rotvec(displacement).as_matrix()
+        return transform[:3,3]
+
     def calibrated_urdf_targets(self,calibration):
         return (*super().calibrated_urdf_targets(calibration),'/workspace/config/robot_cfg/G2/G2_crsB_90D_from_usd.urdf')
 

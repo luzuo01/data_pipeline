@@ -170,7 +170,7 @@ class Intake(unittest.TestCase):
         self.assertTrue((distances < np.linalg.norm(robot)).all())
         UsdGeom.Xform.Define(stage,'/Fixture/knob/face').AddTranslateOp().Set((0,-.007,0))
         profile['parts']['control']['contact_site'] = 'knob/face'
-        yaw = fixture_working_yaw(stage,fixture.GetPrim(),composition,np.zeros(3),robot)
+        yaw = fixture_working_yaw(stage,fixture.GetPrim(),composition,np.zeros(3),robot,seed_heading=.47)
         rotation = Rotation.from_rotvec([0,0,yaw])
         face = rotation.apply([.07,-.14,.048])[:2]
         outward = rotation.apply([0,-1,0])[:2]

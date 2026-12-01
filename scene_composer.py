@@ -541,13 +541,13 @@ def fixture_contacts(prim, composition):
         yield point, point[:2]-hub[:2]
 
 
-def fixture_working_yaw(stage, prim, composition, xyz, robot_xy):
+def fixture_working_yaw(stage, prim, composition, xyz, robot_xy, seed_heading=0.):
     """Face the declared interaction sites toward the base across a full fixture cycle."""
     from pxr import UsdGeom
     reference = composition['assets']['reference']
     handoff = reference.get('placement_slot', {}).get('handoff_site_m')
     if handoff is None:
-        return 0.
+        return seed_heading
     points = [np.asarray(handoff[:2])]
     xforms = UsdGeom.XformCache()
     for operation in composition['goal']['operations']:
@@ -558,7 +558,7 @@ def fixture_working_yaw(stage, prim, composition, xyz, robot_xy):
             points.append(np.asarray(relative.ExtractTranslation())[:2])
     # For each approach ray minimise the worst horizontal reach, retaining
     # independent order-seeded variation around this feasible working side.
-    yaw = np.linspace(-np.pi, np.pi, 72, endpoint=False)
+    yaw = seed_heading + np.linspace(-np.pi, np.pi, 72, endpoint=False)
     x, y = np.asarray(points).T
     c, s = np.cos(yaw)[:,None], np.sin(yaw)[:,None]
     dx, dy = xyz[:2] - robot_xy
@@ -581,7 +581,7 @@ def fixture_working_yaw(stage, prim, composition, xyz, robot_xy):
     return float(yaw[np.argmin(score)])
 
 
-def relocate(stage, metadata, source, support, rng, vary, task, robot_xy=None):
+def relocate(stage, metadata, source, support, rng, vary, task, robot_xy=None, shoulder_xy=None):
     transforms = {}
     height = support["height_m"] - source["height_m"]
     # Use small, seeded independent offsets so object-to-target transforms genuinely change.
@@ -609,7 +609,9 @@ def relocate(stage, metadata, source, support, rng, vary, task, robot_xy=None):
             xyz[:2] += delta
             offset_yaw = float(rng.uniform(-yaw, yaw))
             if robot_xy is not None and goal and name == goal['reference']:
-                offset_yaw += fixture_working_yaw(stage, prim, composition, xyz, robot_xy)
+                heading = np.arctan2(angles.as_matrix()[1,0],angles.as_matrix()[0,0])
+                origin = shoulder_xy if shoulder_xy is not None else robot_xy
+                offset_yaw = fixture_working_yaw(stage, prim, composition, xyz, origin, heading+offset_yaw)-heading
             angles = Rotation.from_rotvec([0, 0, offset_yaw]) * angles
         if seated and name==goal['workpiece']:
             reference = metadata['layout'][goal['reference']]
@@ -753,10 +755,6 @@ def compile_scene(task, source_id, adapter, workspace, *, mode, seed, variation=
                 grip = composition['workpiece']['grasp'].get('offset_m')
                 if surface and grip and surface[2] > grip[2]:
                     drop = surface[2]-grip[2]
-                    config = metadata['project_composed_goal']
-                    fixture = stage.GetPrimAtPath('/World/Objects/'+config['goal']['reference'])
-                    for point, _ in fixture_contacts(fixture, config):
-                        drop = min(drop,max(0.,point[2]))
                     support = adjust_work_surface(stage,support,support['height_m']-drop)
         if not stage.GetPrimAtPath(support["prim"]):
             raise ValueError("Background replacement requires an independent support asset")
@@ -764,11 +762,19 @@ def compile_scene(task, source_id, adapter, workspace, *, mode, seed, variation=
             raise ValueError("Background contains an overlapping implicit support plane")
         if background:
             floor_alignment = align_room_floor(stage,support)
-        robot_xy = None
+        robot_xy = shoulder_xy = None
         if composition and composition['goal']['placement'] == 'on_fixture':
-            robot_xy = np.asarray(composition['goal'].get('robot_base_pose', {}).get(
-                'xy_m', task_info['robot']['robot_init_pose']['position'][:2]))
-        changes, occupied = relocate(stage, metadata, source, support, rng, "layout" in variation, task, robot_xy)
+            base = composition['goal'].get('robot_base_pose', {})
+            robot = task_info['robot']
+            initial = robot['robot_init_pose']
+            robot_xy = np.asarray(base.get('xy_m',initial['position'][:2]))
+            if hasattr(adapter, 'shoulder_in_base') and robot.get('init_arm_pose'):
+                rotation = (Rotation.from_euler('z',base['yaw_deg'],degrees=True) if base
+                            else Rotation.from_quat(np.asarray(initial['quaternion'])[[1,2,3,0]]))
+                arm = metadata['project_composed_goal']['operator']
+                shoulder = adapter.shoulder_in_base(arm,robot['init_arm_pose'])
+                shoulder_xy = robot_xy + rotation.apply(shoulder)[:2]
+        changes, occupied = relocate(stage, metadata, source, support, rng, "layout" in variation, task, robot_xy, shoulder_xy)
         if composition is not None:
             metadata['project_composed_goal']['support'] = support
         if "distractors" in variation:
