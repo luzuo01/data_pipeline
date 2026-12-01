@@ -176,9 +176,12 @@ def register(catalog, data, *, legacy=None):
             profile['grasp'] = {'profile': 'topdown_box', 'axis': max(range(3),key=spans.__getitem__), 'offset_m': center}
         if 'handoff_site' in data:
             site = data['handoff_site']
-            if role != 'reference' or site not in prims or not site.startswith(body+'/'):
+            if role != 'reference' or not isinstance(site, str) or site not in prims or not site.startswith(body+'/'):
                 raise ValueError('交接位必须绑定到设备主体内的参考点')
-            transform = UsdGeom.Xformable(root.GetPrimAtPath(site)).ComputeLocalToWorldTransform(0)
+            marker = UsdGeom.Xformable(entity.GetPrimAtPath(site[len(body)+1:]))
+            if not marker:
+                raise ValueError('交接位必须具有空间坐标')
+            transform = marker.ComputeLocalToWorldTransform(0)
             xyz = list(transform.ExtractTranslation())
             if not all(math.isfinite(v) for v in xyz):
                 raise ValueError('交接位坐标无效')

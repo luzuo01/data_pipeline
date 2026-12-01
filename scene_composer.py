@@ -40,7 +40,7 @@ def collider_corners(roots, frame):
     from pxr import Usd, UsdGeom, UsdPhysics
 
     xforms = UsdGeom.XformCache()
-    bounds = UsdGeom.BBoxCache(Usd.TimeCode.Default(), ["default", "render", "proxy"])
+    bounds = UsdGeom.BBoxCache(Usd.TimeCode.Default(), ["default", "render", "proxy", "guide"])
     inverse = np.linalg.inv(np.asarray(xforms.GetLocalToWorldTransform(frame)).T)
     shapes = []
     for root in roots:
