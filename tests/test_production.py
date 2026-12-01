@@ -67,6 +67,35 @@ class Intake(unittest.TestCase):
         self.assertEqual([s['limits_m']['stroke'] for s in skill['steps']],[.007,.007])
         return skill['version']
 
+    def test_fixture_guide_collision_texture_and_handoff_survive_registration(self):
+        from pxr import Sdf, Usd, UsdGeom
+        from install_composition_demo import rack
+        from scene_composer import collider_corners
+        def author(stage):
+            entity = rack(stage)
+            seat = UsdGeom.Imageable(entity.GetChild('seat'))
+            seat.CreatePurposeAttr(UsdGeom.Tokens.guide)
+            entity.CreateAttribute('panelTexture', Sdf.ValueTypeNames.Asset).Set(Sdf.AssetPath('panel.png'))
+            UsdGeom.Xform.Define(stage, '/Asset/entity/handoff').AddTranslateOp().Set((.27,.023,0))
+
+        model = self.model(author, 'fixture')
+        model['textures'] = {'panel.png':'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jB1sAAAAASUVORK5CYII='}
+        data = dict(name='fixture', role='reference', body='entity', feature='entity/seat',
+                    handoff_site='entity/handoff', model=model)
+        status, profile = self.post('/v1/production/assets', data)
+        self.assertEqual(status, 201, profile)
+        self.assertEqual(self.post('/v1/production/assets', data), (201,profile))
+        self.assertEqual(profile['placement_slot']['handoff_site_m'], [.27,.023,0])
+        usd = self.catalog.assets/profile['usd']
+        stage = Usd.Stage.Open(str(usd))
+        entity = stage.GetDefaultPrim().GetChild('entity')
+        self.assertEqual(collider_corners([entity.GetChild('seat')], entity).shape, (1,8,3))
+        self.assertEqual(entity.GetAttribute('panelTexture').Get().path, 'panel.png')
+        self.catalog.profile(profile['asset_id'])
+        usd.with_name('panel.png').write_bytes(b'changed')
+        with self.assertRaisesRegex(Exception, '贴图'):
+            self.catalog.profile(profile['asset_id'])
+
     def test_submission_compiles_registered_assets_and_pins_order(self):
         workpiece,reference = self.assets()
         skill = self.recipe()
